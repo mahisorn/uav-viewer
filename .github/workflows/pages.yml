@@ -6,6 +6,7 @@ on:
     paths:
       - 'static/**'
       - 'tests/*.js'
+      - 'LICENSE'
       - '.github/workflows/pages.yml'
   workflow_dispatch:
 
@@ -20,13 +21,14 @@ jobs:
   test-and-package:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
         with:
           node-version: 22
       - run: node tests/dashboard.js
       - run: node tests/bridge.js
-      - uses: actions/upload-pages-artifact@v4
+      - run: cp LICENSE static/LICENSE.txt
+      - uses: actions/upload-pages-artifact@v5
         with:
           path: static
 
@@ -42,4 +44,4 @@ jobs:
       url: ${{ steps.deployment.outputs.page_url }}
     steps:
       - id: deployment
-        uses: actions/deploy-pages@v4
+        uses: actions/deploy-pages@v5
