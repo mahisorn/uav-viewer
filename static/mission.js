@@ -93,7 +93,7 @@ function selectRoute(on,fit=false){
 $('usePlan').onchange=()=>selectRoute($('usePlan').checked,true)
 $('target').addEventListener('change',()=>{$('autoWP').checked=false})
 $('readWP').onclick=async()=>{
- if(demo||!connected||run||readPending||packet.plan?.busy)return
+ if(demo||!connected||run||readPending||!packet?.plan||packet.plan.busy)return
  const id=++requestId
  requestToken=packet.plan.completed+1
  readPending=true;readError=''

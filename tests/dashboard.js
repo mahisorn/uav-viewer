@@ -8,28 +8,34 @@ function element(){
   click(){this.onclick()}
  }
 }
-const ids={}
-for(const [,id] of fs.readFileSync('static/index.html','utf8').matchAll(/id="(.*?)"/g))ids[id]=element()
-for(const k of ['roll','pitch','heading','alt','speed','air','climb'])ids[k]=element()
-ids.fields.value='Motion';ids.range.value='60 s';ids.fogOn.checked=true;ids.contours.checked=false
-const page={
- document:{getElementById:id=>ids[id],createElement:element,querySelectorAll:()=>[],createTextNode:x=>x},
- console,performance,devicePixelRatio:1,location:{protocol:'http:'},
- requestAnimationFrame(){},setInterval(){},EventSource:class {constructor(){page.events=this}}
-}
-page.window=page
-const run=s=>vm.runInNewContext(s,page)
-const load=f=>run(fs.readFileSync('static/'+f+'.js','utf8'))
-load('vendor/three')
-page.THREE.WebGLRenderer=class {
- domElement=element()
- setPixelRatio(){}getPixelRatio(){return 1}setSize(){}
- render(scene,camera){
-  scene.updateMatrixWorld()
-  assert(camera.position.toArray().every(Number.isFinite))
+function dashboard(server){
+ const ids={}
+ for(const [,id] of fs.readFileSync('static/index.html','utf8').matchAll(/id="(.*?)"/g))ids[id]=element()
+ for(const k of ['roll','pitch','heading','alt','speed','air','climb'])ids[k]=element()
+ ids.fields.value='Motion';ids.range.value='60 s';ids.fogOn.checked=true;ids.contours.checked=false
+ const page={
+  document:{documentElement:{hasAttribute:key=>server&&key==='data-viewer-server'},
+   getElementById:id=>ids[id],createElement:element,querySelectorAll:()=>[],createTextNode:x=>x},
+  console,performance,devicePixelRatio:1,location:server?{protocol:'http:'}:{protocol:'https:',origin:'https://mahisorn.github.io'},
+  navigator:{},TextDecoder,AbortController,setTimeout,clearTimeout,URL,ReadableStream,
+  requestAnimationFrame(){},setInterval(){},EventSource:class {constructor(){page.events=this}}
  }
+ page.window=page
+ const run=s=>vm.runInNewContext(s,page)
+ const load=f=>run(fs.readFileSync('static/'+f+'.js','utf8'))
+ load('vendor/three')
+ page.THREE.WebGLRenderer=class {
+  domElement=element()
+  setPixelRatio(){}getPixelRatio(){return 1}setSize(){}
+  render(scene,camera){
+   scene.updateMatrixWorld()
+   assert(camera.position.toArray().every(Number.isFinite))
+  }
+ }
+ load('scene');load('accuracy');load('geography');load('mission');load('mavlink');load('app')
+ return {page,run,ids}
 }
-load('scene');load('accuracy');load('geography');load('mission');load('app')
+const {page,run,ids}=dashboard(true)
 const send=data=>page.events.onmessage({data:JSON.stringify(data)})
 send({data:{},events:[],session:1})
 run('frame(100)')
@@ -143,3 +149,117 @@ ids.usePlan.checked=false
 ids.usePlan.onchange()
 check('!showMission && route.length===0')
 console.log('PASS downloaded route, sequence tracking, result and aircraft symbol')
+
+// Frames packed with pymavlink, including truncated MAVLink 2 payloads.
+const frames={
+ heartbeat:'fd090000000c0100000003000000020381040317a3',
+ v1:'fe09000c01000300000002038104031d6f',
+ other:'fd090000000d010000000300000002038104033deb',
+ position:'fd1c0000000c012100000900000080a4bf078033023b90d00300f82401002c0190019cffffff0090',
+ gps:'fd1e0000000c01180000160000000000000000000000000000000000000000000000000000000311fa22',
+ attitude:'fd100000000c011e000000000000cdcccc3dcdcc4c3e9a9999be9a4f',
+ status:'fd0c0000000c01fd0000055465737420666c696768744d4c',
+ power:'fd1f0000000c0101000000000000000000000000000000001c3e6e0000000000000000000000000048512e',
+ air:'fd130000000c014a000000002041000000000000000000000000000032e5ff',
+ battery:'fd240000000c0193000000000000000000000000041004100410ffffffffffffffffffffffffffff780000000058295d'
+}
+const bytes=(...names)=>Buffer.from(names.map(k=>frames[k]).join(''),'hex')
+const rx=run('new MavlinkReceiver()')
+rx.feed(bytes('position'),0)
+const bad=bytes('heartbeat')
+bad[10]^=1
+rx.feed(bad,0)
+assert.equal(rx.system,null)
+rx.feed([0xfe,255,0,12,1,255,0xfe,255,0,12,1,0],0)
+for(const b of bytes('v1'))rx.feed([b],0)
+assert.equal(rx.system,12)
+assert.equal(rx.snapshot(0).data.lat,undefined)
+rx.feed(bytes('other','position','gps','attitude','status','power','air'),10)
+const snapshot=rx.snapshot(100)
+assert.equal(snapshot.system,12)
+assert.equal(snapshot.events[0][2],'Test flight')
+const d=snapshot.data
+assert.deepEqual([d.mode,d.armed,d.lat,d.lon,d.alt,d.msl,d.speed,d.climb,d.heading,d.fix,d.sats,d.air,d.volts,d.amps,d.battery],
+ ['AUTO',true,13,99,75,250,5,1,null,3,17,10,15.9,1.1,72])
+assert(Math.abs(d.roll-5.73)<.01&&Math.abs(d.yaw-342.81)<.01)
+rx.feed(bytes('battery','heartbeat'),2500)
+assert.equal(rx.snapshot(3100).data.volts,12.3)
+assert.equal(rx.snapshot(3100).data.lat,undefined)
+assert.equal(rx.snapshot(3100).data.sats,17)
+assert.equal(rx.snapshot(5100).data.sats,undefined)
+assert.deepEqual(Object.keys(rx.snapshot(5500).data),[])
+console.log('PASS MAVLink framing, CRC, system lock, unit conversion and expiry')
+
+async function hosted(){
+ const {page,run,ids}=dashboard(false)
+ assert.equal(page.events,undefined)
+ assert.equal(ids.status.textContent,'Demo flight')
+ assert(ids.readWP.hidden&&ids.live.hidden)
+ ids.inputKind.value='bridge'
+ run('details()')
+ assert(ids.serialTools.hidden&&!ids.networkTools.hidden)
+ let closed=false
+ for(const serial of [false,true]){
+  ids.inputKind.value=serial?'serial':'bridge'
+  ids.inputKind.onchange()
+  const stream=new ReadableStream({start(controller){controller.enqueue(bytes('heartbeat','position'))}})
+  page.fetch=async url=>{
+   assert.equal(url,'http://127.0.0.1:8765/mavlink')
+   return new Response(stream)
+  }
+  page.navigator.serial={requestPort:async()=>({
+   open:async opts=>assert.equal(opts.baudRate,57600),readable:stream,close:async()=>{closed=true}
+  })}
+  ids.baud.value='57600'
+  const done=(serial?ids.serialConnect:ids.bridgeConnect).onclick()
+  await new Promise(resolve=>setImmediate(resolve))
+  run('tick();details()')
+  assert.equal(ids.status.textContent,'Live MAVLink')
+  assert.equal(ids.alt.textContent,'75.0')
+  assert(ids.readWP.disabled&&!ids.disconnect.hidden)
+  await ids.disconnect.onclick()
+  await done
+  assert.equal(ids.alt.textContent,'—')
+  assert.match(ids.notice.textContent,/Disconnected/)
+  ids.demo.click()
+ }
+ assert(closed)
+ console.log('PASS static hosting, bridge and USB streams, disconnect and demo recovery')
+ let socket
+ page.WebSocket=class {
+  constructor(url){this.url=url;socket=this}
+  close(){this.closed=true}
+ }
+ for(const [kind,url] of [['mission','ws://127.0.0.1:56781/websocket/raw'],['sitl','ws://127.0.0.1:8766/'],['custom','wss://example.org/mavlink']]){
+  ids.inputKind.value=kind
+  ids.inputKind.onchange()
+  ids.socketUrl.value=url
+  assert(!ids.socketConnect.hidden&&ids.networkTools.hidden)
+  const done=ids.socketConnect.onclick()
+  assert.equal(socket.url,url)
+  assert.equal(socket.binaryType,'arraybuffer')
+  socket.onopen()
+  socket.onmessage({data:Uint8Array.from(bytes('v1','position')).buffer})
+  await new Promise(resolve=>setImmediate(resolve))
+  run('tick()')
+  assert.equal(ids.status.textContent,'Live MAVLink')
+  assert.equal(ids.alt.textContent,'75.0')
+  if(kind==='mission')socket.onclose()
+  else if(kind==='custom')socket.onmessage({data:'unexpected text'})
+  else await ids.disconnect.onclick()
+  await done
+  assert(socket.closed)
+  assert.equal(ids.alt.textContent,'—')
+  ids.demo.click()
+ }
+ assert.match(ids.inputResult.textContent,/binary MAVLink/)
+ for(const invalid of ['ws://example.org','https://example.org','wss://user:pw@example.org','bad']){
+  socket=null
+  ids.socketUrl.value=invalid
+  await ids.socketConnect.onclick()
+  assert.equal(socket,null)
+  assert.equal(ids.status.textContent,'Demo flight')
+ }
+ console.log('PASS direct binary WebSockets, address validation, text rejection and disconnect')
+}
+hosted().catch(err=>{console.error(err);process.exitCode=1})

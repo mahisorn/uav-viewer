@@ -161,6 +161,8 @@ function simulated(t){
 }
 let demo=false,packet=null,lastPacket=-Infinity,connected=false,started=0,origin=null,points=[],lastEvent=0
 let data={},position=null,chosen=false
+const serverMode=document.documentElement.hasAttribute('data-viewer-server')
+let receiver=null,inputReader=null,inputBusy=false
 function sample(d,t){
  samples.push({...d,t})
  while(samples.length&&t-samples[0].t>121000)samples.shift()
@@ -229,6 +231,10 @@ function checkPosition(d){
  log('Position discontinuity · Reset local map and track',4)
 }
 function tick(force=false){
+ if(receiver){
+  packet=receiver.snapshot()
+  lastPacket=performance.now()
+ }
  const now=Date.now(),fresh=performance.now()-lastPacket<2000
  data=demo?simulated((now-started)/1000):fresh?{...packet.data}:{}
  checkPosition(data)
@@ -241,7 +247,7 @@ function tick(force=false){
  }
  text('status',demo?'Demo flight':ok?'Live MAVLink':packet?.system?'Link lost':'Waiting')
  $('status').className='badge '+(demo?'demo':ok?'':'off')
- text('notice',demo?'':!fresh?'Viewer server unavailable':packet.error?'Receiver error · '+packet.error:
+ text('notice',demo?'':!fresh?(serverMode?'Viewer server unavailable':'Disconnected · Open Connection'):packet.error?'Receiver error · '+packet.error:
   !ok?'Waiting for heartbeat · '+packet.source:data.lat==null?'Waiting for position':!topView&&(data.roll==null||data.pitch==null||data.heading==null)?'Waiting for attitude':'')
  // A parked aircraft below home usually means a stale home or barometer drift, not terrain.
  const below=!demo&&ok&&data.alt<-3&&(data.speed??0)<1
@@ -293,6 +299,26 @@ $('udpForm').onsubmit=async e=>{
  }
 }
 function details(){
+ if(!serverMode){
+  text('details',demo?'Viewing synthetic demo data.':receiver?receiver.source:'Disconnected.')
+  text('link',receiver?(connected?'System '+packet.system+' online':'Waiting for heartbeat'):'')
+  const kind=$('inputKind').value
+  $('inputOptions').hidden=!!receiver
+  $('inputKind').disabled=$('socketUrl').disabled=$('baud').disabled=inputBusy
+  $('sitlHelp').hidden=kind!=='sitl'
+  $('missionHelp').hidden=kind!=='mission'
+  $('customHelp').hidden=kind!=='custom'
+  $('networkTools').hidden=kind!=='bridge'
+  $('serialTools').hidden=kind!=='serial'
+  $('serialSupport').hidden=!!navigator.serial
+  $('serialConnect').disabled=inputBusy||!navigator.serial
+  $('socketConnect').hidden=kind==='bridge'||kind==='serial'
+  $('socketConnect').disabled=$('bridgeConnect').disabled=$('disconnect').disabled=inputBusy
+  $('disconnect').hidden=!receiver
+  $('demo').hidden=demo||!!receiver
+  $('demo').disabled=inputBusy
+  return
+ }
  $('udpForm').hidden=packet?.udpPort==null
  if(!$('udpForm').hidden){
   if(portSession!==packet.session){
@@ -302,16 +328,118 @@ function details(){
   portPreview()
  }
  text('details',demo?'Viewing synthetic demo data.':'Viewing MAVLink telemetry.')
- text('link',location.protocol==='file:'?'Start python3 viewer.py and open http://127.0.0.1:8080 to receive MAVLink.':
-  !packet?'Connecting to local server…':packet.source+' · '+(performance.now()-lastPacket>2000?'Server offline':packet.error|| (packet.data.armed==null?'No heartbeat':'System '+packet.system+' online')))
+ text('link',!packet?'Connecting to local server…':packet.source+' · '+(performance.now()-lastPacket>2000?'Server offline':packet.error|| (packet.data.armed==null?'No heartbeat':'System '+packet.system+' online')))
+}
+// Accept binary telemetry only. No MAVLink messages are sent to the socket.
+function socketStream(address){
+ let url
+ try{url=new URL(address)}catch{throw Error('Enter a valid WebSocket URL.')}
+ const local=['127.0.0.1','localhost','[::1]'].includes(url.hostname)
+ if(url.protocol!=='wss:'&&!(local&&url.protocol==='ws:'))throw Error('Use wss:// or a local ws:// address.')
+ if(url.username||url.password||url.hash)throw Error('Remove credentials and fragments from the URL.')
+ return new Promise((resolve,reject)=>{
+  const socket=new WebSocket(url.href)
+  socket.binaryType='arraybuffer'
+  let controller
+  function stop(error){
+   clearTimeout(timer)
+   socket.onclose=socket.onerror=socket.onmessage=socket.onopen=null
+   socket.close()
+   if(!controller)reject(error)
+   else if(error)controller.error(error)
+  }
+  const timer=setTimeout(()=>stop(Error('WebSocket timed out. Check the source and local network permission.')),20000)
+  socket.onopen=()=>{
+   clearTimeout(timer)
+   resolve(new ReadableStream({
+    start(c){controller=c},
+    cancel(){stop()}
+   }))
+  }
+  socket.onmessage=event=>{
+   if(typeof event.data==='string')return stop(Error('This endpoint sends text. Select a binary MAVLink stream.'))
+   controller.enqueue(new Uint8Array(event.data))
+  }
+  socket.onclose=socket.onerror=()=>stop(Error('WebSocket closed. Check the source, address and browser permissions.'))
+ })
+}
+async function connectInput(kind){
+ if(inputBusy||receiver)return
+ let port
+ inputBusy=true;details();text('inputResult','Connecting…')
+ try{
+  let source,stream
+  if(kind==='serial'){
+   const baud=Number($('baud').value)
+   const selected=await navigator.serial.requestPort()
+   await selected.open({baudRate:baud})
+   port=selected
+   source='Serial · '+baud+' baud'
+   stream=port.readable
+  }else if(kind==='bridge'){
+   if(location.protocol==='file:')throw Error('Open the hosted viewer to connect a bridge.')
+   const controller=new AbortController()
+   const timer=setTimeout(()=>controller.abort(),30000)
+   const response=await fetch('http://127.0.0.1:8765/mavlink',{
+    credentials:'omit',redirect:'error',signal:controller.signal
+   }).finally(()=>clearTimeout(timer))
+   if(!response.ok)throw Error('Bridge rejected connection')
+   source=response.headers.get('X-MAVLink-Source')||'Network bridge'
+   stream=response.body
+  }else{
+   const mission=kind==='mission',custom=kind==='custom'
+   const address=custom?$('socketUrl').value.trim():mission?'ws://127.0.0.1:56781/websocket/raw':'ws://127.0.0.1:8766'
+   stream=await socketStream(address)
+   source=custom?'WebSocket · '+new URL(address).host:mission?'Mission Planner':'SITL / MAVProxy'
+  }
+  text('inputResult','')
+  inputReader=stream.getReader()
+  receiver=new MavlinkReceiver(source)
+  inputBusy=false
+  $('settings').close()
+  switchSource(false)
+  while(true){
+   const {value,done}=await inputReader.read()
+   if(done)break
+   receiver.feed(value)
+  }
+ }catch(err){
+  if(err.name==='NotFoundError')text('inputResult','')
+  else{
+   const message=kind==='bridge'&&location.protocol!=='file:'?'Check that bridge.js is running and local access is allowed.':err.message
+   text('inputResult',message)
+   if(receiver)log(message,3)
+  }
+ }finally{
+  inputBusy=true
+  if(inputReader){
+   inputReader.releaseLock()
+   inputReader=null;receiver=null;lastPacket=-Infinity
+   tick()
+  }
+  if(port)await port.close().catch(err=>text('inputResult',err.message))
+  inputBusy=false;details()
+ }
 }
 $('connect').onclick=()=>{portSession=null;portMessage('');details();$('settings').showModal()}
 $('close').onclick=()=>$('settings').close()
 for(const id of ['demo','live'])$(id).onclick=()=>{chosen=true;switchSource(id==='demo');$('settings').close()}
-if(location.protocol==='file:'){
- $('live').disabled=true
+if(!serverMode){
+ $('readWP').hidden=$('live').hidden=true
+ $('browserTools').hidden=false
+ const originArg=location.origin==='https://mahisorn.github.io'?'':' '+location.origin
+ text('bridgeCommands',['udp:127.0.0.1:14551','tcp:127.0.0.1:5762'].map(s=>'node bridge.js '+s+originArg).join('\n'))
+ $('inputKind').onchange=()=>{text('inputResult','');details()}
+ $('socketConnect').onclick=()=>connectInput($('inputKind').value)
+ $('bridgeConnect').onclick=()=>connectInput('bridge')
+ $('serialConnect').onclick=()=>connectInput('serial')
+ $('disconnect').onclick=()=>{
+  inputBusy=true;details()
+  return inputReader.cancel().catch(()=>{})
+ }
  switchSource(true)
 }else{
+ $('serverTools').hidden=false
  const stream=new EventSource('/events')
  stream.onmessage=e=>{
   const first=!packet,previous=packet

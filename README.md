@@ -1,10 +1,53 @@
 # Vector UAV Viewer
 
+[Open the viewer](https://mahisorn.github.io/uav-viewer/) · [MIT license](LICENSE)
+
 A MAVLink monitor for ArduPilot with on-demand mission downloads. The 3D track, time plots and status messages take inspiration from [UAV Log Viewer](https://ardupilot.org/copter/docs/common-uavlogviewer.html). The receiver works locally with one system at a time. Optional online maps request tiles directly from the browser. Listening is passive until you click **Read waypoints**. The viewer never uploads a mission, arms, or changes modes.
 
-## Run
+## GitHub Pages without Python
 
-Open `static/index.html` in a browser for a self-contained synthetic flight. For telemetry, use Python 3.10+.
+The hosted viewer starts in **Demo flight**. Maps, plots, CSV and WPL route imports, manual accuracy passes and CSV exports run in the browser. Open **Connection** for live telemetry. Browser inputs are read-only. Use the local Python viewer below for **Read waypoints** and automatic reached-waypoint results.
+
+Choose one source on the computer running your browser. Allow local network access if prompted. Use **Disconnect** before switching sources. Verify the displayed system ID. The viewer cannot distinguish a simulator from a real aircraft.
+
+### SITL / MAVProxy
+
+Use a dedicated SITL session with MAVProxy and a version of pymavlink that supports `wsserver`. Install `wsproto` in the MAVProxy environment if needed (`python3 -m pip install wsproto`). In the MAVProxy console run
+
+```text
+output add wsserver:127.0.0.1:8766
+```
+
+Select **SITL / MAVProxy → Connect WebSocket**. Only one client can use this output at a time. No separate bridge is needed. The browser sends no MAVLink messages. Other clients may be able to forward commands through MAVProxy. Use the read-only bridge below if you need to isolate the source.
+
+### Mission Planner
+
+Connect Mission Planner to the vehicle or simulator, then select **Mission Planner → Connect WebSocket**. Compatible versions stream binary MAVLink on `ws://127.0.0.1:56781/websocket/raw`. Keep that service private. Some versions allow other clients to send commands. If the endpoint is unavailable or blocked by the browser, use UDP forwarding with the bridge below.
+
+### Custom WebSocket
+
+Choose **Custom WebSocket** and enter the address of a trusted endpoint that sends binary MAVLink 1 or 2 frames. Use `wss://` for remote hosts. Plain `ws://` is accepted only on loopback. JSON streams are unsupported.
+
+### QGroundControl / UDP or TCP
+
+Ordinary web pages cannot open raw UDP or TCP sockets. Install Node.js 22+ on the computer running the browser, download `bridge.js` from **Connection**, and run one of these commands in the download directory. From a checkout, use `node static/bridge.js` with the same arguments.
+
+```sh
+node bridge.js udp:127.0.0.1:14551
+node bridge.js tcp:127.0.0.1:5762
+```
+
+For UDP, forward the ground station output to `127.0.0.1:14551`. In QGroundControl, open **Application Settings → MAVLink** and enable MAVLink forwarding to this address. For TCP, supply the address of a running MAVLink server. Choose **QGroundControl / UDP or TCP → Connect bridge**. Try desktop Chrome or Edge if your browser blocks loopback requests. Keep the terminal open. Use **Disconnect** to stop viewing and Ctrl+C to stop the bridge.
+
+The bridge needs no npm packages. It serves telemetry on loopback port 8765 and accepts requests from `https://mahisorn.github.io` by default. For a fork or custom domain, use the command shown in **Connection**, which adds the site's origin as the final argument. Only allow an origin you trust, including other projects on the same origin. The UDP bridge locks to the first sender. Restart it when the sender changes or the TCP connection closes.
+
+### USB serial
+
+In a browser with Web Serial support, choose the baud rate, select **Connect serial** and pick the device. No bridge is needed. Opening a serial port can reset hardware. Test on the bench first. Use trusted streams only. The browser checks MAVLink frame checksums but does not authenticate signatures.
+
+## Run the local Python viewer
+
+Open `static/index.html` in a browser for a self-contained synthetic flight. For the optional local server, use Python 3.10+.
 
 ```sh
 python3 -m venv .venv
@@ -90,11 +133,20 @@ Drag to orbit, Shift-drag to pan, scroll to zoom and use the crosshair to toggle
 ```sh
 python3 -m unittest discover -s tests
 node tests/dashboard.js
+node tests/bridge.js
 python3 tests/replay_serial.py /path/to/sitl/mav.tlog
 python3 tests/sitl.py ../ardupilot-4.4.4
 ```
 
-The dashboard test uses a mock browser and renderer. The serial replay test needs a POSIX pseudo-terminal and a SITL log containing SIMSTATE. The live smoke test requires local sockets and a built ArduCopter binary. It starts a disarmed quad in a temporary directory on instance 78 with simulator file logging disabled, checks position and attitude through UDP and the HTTP event stream, then stops both processes.
+The dashboard test uses a mock browser and renderer. The bridge test needs local sockets and port 8765 free. The serial replay test needs a POSIX pseudo-terminal and a SITL log containing SIMSTATE. The live smoke test requires local sockets and a built ArduCopter binary. It starts a disarmed quad in a temporary directory on instance 78 with simulator file logging disabled, checks position and attitude through UDP and the HTTP event stream, then stops both processes.
 
 
 For an optional online browser test, run the viewer against the default Canberra SITL with a valid fix, install Playwright Core with `npm install --prefix .test-sitl/ui playwright-core` and run `node tests/maps.js` with Google Chrome installed. The test uses a fresh browser profile, downloads tiles for the test location and writes screenshots under `.test-sitl/ui`.
+
+## Publishing a fork
+
+In **Settings → Pages → Build and deployment**, choose **GitHub Actions**. Run **Deploy viewer to GitHub Pages** from Actions on `main`. The workflow tests the dashboard and bridge and publishes only `static/`. Subsequent changes to that directory on `main` redeploy automatically.
+
+## License
+
+Vector UAV Viewer is available under the [MIT License](LICENSE). The bundled Three.js library retains its [own MIT notice](static/vendor/LICENSE.txt).

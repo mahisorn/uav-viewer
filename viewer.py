@@ -1,5 +1,6 @@
 """MAVLink viewer with on-demand waypoint reads. Run python3 viewer.py --help."""
 import argparse
+import io
 import json
 import math
 import socket
@@ -257,6 +258,24 @@ class Listener:
             self.start(f'{prefix}:{port}', sock)
 
 
+class DashboardHandler(SimpleHTTPRequestHandler):
+    def __init__(self, *params):
+        super().__init__(*params, directory=str(Path(__file__).parent / 'static'))
+
+    def send_head(self):
+        # Only pages served here have the local telemetry and mission APIs.
+        if self.path.split('?', 1)[0] not in ('/', '/index.html'):
+            return super().send_head()
+        page = (Path(self.directory) / 'index.html').read_bytes()
+        page = page.replace(b'<html ', b'<html data-viewer-server ', 1)
+        self.send_response(200)
+        self.send_header('Content-Type', 'text/html; charset=utf-8')
+        self.send_header('Content-Length', str(len(page)))
+        self.send_header('Cache-Control', 'no-store')
+        self.end_headers()
+        return io.BytesIO(page)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--source', help='udp:0.0.0.0:14551 (default, any interface), udp:127.0.0.1:14551 (local only), tcp:127.0.0.1:5762 or serial device')
@@ -269,10 +288,7 @@ def main():
         if len(parts) != 3 or not parts[2].isdecimal() or not 1 <= int(parts[2]) <= 65535:
             parser.error('UDP source must be udp:HOST:PORT with a port between 1 and 65535')
 
-    class Handler(SimpleHTTPRequestHandler):
-        def __init__(self, *params):
-            super().__init__(*params, directory=str(Path(__file__).parent/'static'))
-
+    class Handler(DashboardHandler):
         def do_POST(self):
             host = self.headers.get('Host')
             if (self.path not in ('/mission/read','/connection/udp')

@@ -151,7 +151,17 @@ textarea{resize:vertical;width:100%;height:150px;padding:10px;background:#0c151f
 #udpForm label{font-weight:600;color:var(--text)}
 .portRow{display:flex;gap:10px;margin-top:7px}
 #udpPort{min-width:0;flex:1;border:1px solid #405066;border-radius:6px;padding:6px 10px;background:#101924;color:var(--text);font:15px var(--mono)}
-#applyPort{background:var(--mint);color:#092d25;font-weight:600}
+#applyPort,#serialConnect,#bridgeConnect,#socketConnect{background:var(--mint);color:#092d25;font-weight:600}
+#baud{flex:1;height:34px}
+#browserTools a{color:var(--mint)}
+#browserTools p{margin:8px 0 12px}
+#browserTools{font-size:13px;width:min(398px,calc(94vw - 44px))}
+#inputOptions{border-block:1px solid var(--line);padding:14px 0}
+#inputKind,#socketUrl{width:100%;height:36px;margin:5px 0 8px}
+#socketUrl{border:1px solid #405066;border-radius:6px;padding:6px 10px;background:#101924;color:var(--text);font:13px var(--mono)}
+#socketConnect,#bridgeConnect{width:100%;margin-top:4px}
+#bridgeCommands{white-space:pre-wrap;margin-bottom:10px}
+#inputResult{color:#ffb18b}
 #portResult{color:var(--mint);margin-top:6px}
 #portResult.error{color:#ffb18b}
 #udpForm p{margin:10px 0 6px}

@@ -10,6 +10,7 @@
 <script defer src="accuracy.js"></script>
 <script defer src="geography.js"></script>
 <script defer src="mission.js"></script>
+<script defer src="mavlink.js"></script>
 <script defer src="app.js"></script>
 </head>
 <body>
@@ -118,6 +119,53 @@
 <dialog id="settings">
 <div class="heading">Connection<div class="space"></div><button id="close" aria-label="Close">✕</button></div>
 <div class="body"><p id="details"></p><p id="link"></p>
+<div id="browserTools" hidden>
+<div id="inputOptions">
+<label for="inputKind">Telemetry source</label>
+<select id="inputKind">
+<option value="sitl">SITL / MAVProxy</option>
+<option value="mission">Mission Planner</option>
+<option value="bridge">QGroundControl / UDP or TCP</option>
+<option value="custom">Custom WebSocket</option>
+<option value="serial">USB serial</option>
+</select>
+<div id="sitlHelp">
+<p>Use a local MAVProxy instance with <b>wsproto</b> installed. In its console, add a WebSocket output for this viewer.</p>
+<code>output add wsserver:127.0.0.1:8766</code>
+<p>Use a dedicated simulator. MAVProxy can forward commands from other clients.</p>
+</div>
+<div id="missionHelp" hidden>
+<p>Connect Mission Planner to your vehicle or simulator on this computer. Its raw WebSocket must be available.</p>
+<code>ws://127.0.0.1:56781/websocket/raw</code>
+<p>Some versions accept commands from other clients. Keep the endpoint private. If unavailable, use UDP forwarding.</p>
+</div>
+<div id="customHelp" hidden>
+<p>Use a trusted source that streams binary MAVLink frames. Use WSS for remote hosts.</p>
+<label for="socketUrl">WebSocket URL</label>
+<input id="socketUrl" type="url" placeholder="wss://example.org/mavlink" autocomplete="off" spellcheck="false">
+</div>
+<button id="socketConnect">Connect WebSocket</button>
+<div id="networkTools">
+<p>In QGroundControl, enable MAVLink forwarding to <b>127.0.0.1:14551</b>. For TCP, use your MAVLink server address.</p>
+<p>Download <a href="bridge.js" download>bridge.js</a> and run one command with Node.js on this computer. Allow local network access when prompted.</p>
+<code id="bridgeCommands"></code>
+<button id="bridgeConnect">Connect bridge</button>
+</div>
+<div id="serialTools" hidden>
+<p id="serialSupport" hidden>Web Serial is unavailable. Try desktop Chrome or Edge over HTTPS.</p>
+<p>Opening a port can reset some devices. Check the setup on the bench first.</p>
+<label for="baud">Baud rate</label>
+<div class="portRow">
+<select id="baud"><option>9600</option><option>19200</option><option>38400</option><option selected>57600</option><option>115200</option><option>230400</option><option>460800</option><option>921600</option></select>
+<button id="serialConnect">Connect serial</button>
+</div>
+</div>
+</div>
+<p id="inputResult" role="status"></p>
+<p>Use a trusted MAVLink stream. This viewer only reads telemetry. Import routes in Accuracy → Edit route. Mission downloads require the local Python viewer.</p>
+<button id="disconnect" hidden>Disconnect</button>
+</div>
+<div id="serverTools" hidden>
 <form id="udpForm" hidden>
 <label for="udpPort">UDP listening port</label>
 <div class="portRow"><input id="udpPort" type="number" inputmode="numeric" min="1" max="65535" step="1" required><button id="applyPort" type="submit">Apply port</button></div>
@@ -129,6 +177,7 @@
 <p>To change the bind address or use a serial device, restart with your source.</p>
 <code>python3 viewer.py --source /dev/ttyUSB0 --baud 57600</code>
 <p>The autopilot must already stream telemetry. Read waypoints requires a two-way link and sends mission download requests only. No flight commands are sent. Verify flight status with your primary ground station.</p>
+</div>
 <div class="choices"><button id="demo">Demo flight</button><button id="live">Use MAVLink</button></div></div>
 </dialog>
 <dialog id="editor">
