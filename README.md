@@ -1,0 +1,100 @@
+# Vector UAV Viewer
+
+A MAVLink monitor for ArduPilot with on-demand mission downloads. The 3D track, time plots and status messages take inspiration from [UAV Log Viewer](https://ardupilot.org/copter/docs/common-uavlogviewer.html). The receiver works locally with one system at a time. Optional online maps request tiles directly from the browser. Listening is passive until you click **Read waypoints**. The viewer never uploads a mission, arms, or changes modes.
+
+## Run
+
+Open `static/index.html` in a browser for a self-contained synthetic flight. For telemetry, use Python 3.10+.
+
+```sh
+python3 -m venv .venv
+source .venv/bin/activate
+python3 -m pip install -r requirements.txt
+python3 viewer.py --source udp:0.0.0.0:14551
+```
+
+Open http://127.0.0.1:8080 in a modern browser. With an explicit source the viewer waits for a heartbeat. Without arguments it previews a **Demo flight** until the default UDP listener receives an autopilot heartbeat. Choosing a source in Connection overrides automatic switching for that page. After link loss the viewer stays on MAVLink. Use an explicit source for field work.
+
+### Changing the UDP listening port
+
+With a UDP source, open **Connection → UDP listening port**, enter a port from 1 to 65535 and click **Apply port**. Change the output on SITL or the ground station to the same port. This affects every tab connected to that viewer server. A successful change starts a new telemetry session and clears the in-memory track, downloaded plan and waypoint results. Export results first. A failed bind keeps the previous listener. The bind address and explicit system ID are unchanged.
+
+To set the port on startup, use `python3 viewer.py --source udp:0.0.0.0:14560`. The default is UDP 14551 on all interfaces. Use `udp:127.0.0.1:PORT` to accept only local traffic. The separate `--port 8080` flag sets the HTTP port for the dashboard. The UDP field is hidden for TCP, serial and standalone demo pages.
+
+### SITL or a ground station
+
+Add an output in the running MAVProxy console with `output add 127.0.0.1:14551`. Alternatively start SITL from the ArduPilot checkout with `Tools/autotest/sim_vehicle.py -v ArduCopter --out=127.0.0.1:14551`. Use a separate port for each consumer. A simulator and a real flight both appear as **Live MAVLink**. Verify the source and system ID before monitoring.
+
+### TCP or serial
+
+```sh
+python3 viewer.py --source tcp:127.0.0.1:5762 --system 1
+python3 viewer.py --source /dev/cu.usbserial-EXAMPLE --baud 57600 --system 1
+```
+
+Use the actual TCP server address or serial device. Prefer forwarding from the ground station when a port is already in use. Serial opening can toggle modem control lines, so check the setup on the bench first. Only connect trusted feeds. MAVLink signatures are not authenticated. The HTTP server listens on loopback. The default UDP listener accepts traffic from any interface, so any host that can reach this machine can feed it; use `--source udp:127.0.0.1:14551` on untrusted networks.
+
+The source must already stream HEARTBEAT, ATTITUDE, GLOBAL_POSITION_INT and optionally VFR_HUD, GPS_RAW_INT, SYS_STATUS, BATTERY_STATUS (battery 0) and STATUSTEXT. Use the ground station to configure rates. The viewer locks onto component 1 of the first autopilot or the requested system. Restart to change IDs. No heartbeat for 3 seconds clears the readings. Individual kinematics expire after 3 seconds, GPS and battery after 5 seconds. The browser also detects a stopped event stream. Use as a secondary display alongside your primary ground station.
+
+## Read the aircraft mission before takeoff
+
+1. Connect a two-way MAVLink stream. Wait for the heartbeat and select **Read waypoints**. The viewer downloads the mission from the connected autopilot, opens Accuracy and fits the route on the map. If the aircraft has no fix yet, the first waypoint anchors the preview. Select the crosshair to resume aircraft follow after fitting.
+2. The viewer uses the [MAVLink mission download protocol](https://mavlink.io/en/services/mission.html) with system ID 253 and component 190. It requests the item count, then each item and acknowledges the transfer. It only addresses component 1 of the selected vehicle. UDP replies go to the sender of the accepted heartbeat. The viewer must be able to write back on that same connection. A one-way forwarder or a link requiring authenticated commands may time out. Use file import for these links. Close other mission transfers before reading.
+3. **Show aircraft mission** switches between the downloaded plan and your separate editable route. Aircraft mission numbers are preserved, so numbers can skip non-positional commands and ArduPilot home. Only relative heights are shown in 3D. **Follow active waypoint** uses MISSION_CURRENT. Selecting a target manually turns that off. Re-read after changing the mission. A failed read leaves the previous plan in place.
+4. On MISSION_ITEM_REACHED, the latest waypoint appears over the view. Click it for **Reached waypoints** and **Export results** in Accuracy. **At trigger** uses the latest reported position at receipt, at most two seconds old. **Closest** is the minimum horizontal distance to the flown path since the previous positional waypoint event, refined for five seconds of receiver time after the trigger. The ellipsis marks a provisional result. In accelerated SITL this window spans more simulated time. A dash means no usable position.
+5. Distances use GLOBAL_POSITION_INT at the receiver rate and project the target onto each straight segment between consecutive fixes. Gaps over two seconds and jumps of 500 m or more are not interpolated. Up to 30,000 recent positions per leg and 2,000 results are retained. The first leg starts at mission load or arming. Results are estimates and the mission acceptance radius may be much larger than the measured miss. This automatic measurement requires a downloaded mission and explicit reached messages. Manual pass recording works independently.
+6. Export results before switching vehicles, changing the downloaded route or restarting the server. Mission results are held in the local receiver session. Manual pass history for the downloaded route is temporary. Saved local references and their pass history are preserved separately.
+
+Use the **aircraft icon** on the right edge of the view to choose a 3D model, heading arrow or dot. The size slider runs from 15% to 150% and is stored locally. The same panel turns 3D fog on or off and shows **20 m contours** on 3D terrain (the demo landscape or Satellite), with a stronger line every 100 m. Contour heights are metres relative to the 3D zero, the same reference as relative altitude, so they shift with the inferred home height and are visual context only. Contours do not appear on the flat offline grid or in Map view. Both switches are stored locally.
+
+If a stationary aircraft reports a relative altitude more than 3 m below home, an amber line at the bottom of the view says so. This usually means home was set elsewhere or the barometer has drifted, so check the ground station. Re-arming on the ground resets home. Live sources also get **Set ground at aircraft** in the same panel. It draws the terrain, grid and track curtain at the aircraft's current reported height, for display only, and **Reset** puts the ground back at home height. Readouts, plots, contour heights and accuracy results keep the reported altitude. The shift applies to the current tab and clears on reload or a source change. In Map view the model is represented by an arrow. Use a dot or small arrow for close inspection.
+
+## Accuracy and repeatability
+
+1. Open **Accuracy**. A gold route is included for the demo. For your own reference use **Edit route** to paste coordinates, load CSV or QGC WPL 110, capture the aircraft position, or copy the recent track (up to two minutes). To start blank, clear the editor and save. **Draw on map** appends horizontal points. **Fit** frames the route and aircraft.
+2. Select the target waypoint and tolerance. Use **Nearest segment** for the whole polyline, or **Leg to target** to avoid matching another leg at a crossing. The first waypoint has no inbound leg. Local reference targets are selected manually.
+3. The target plot shows north up, a gold tolerance ring, blue closest approaches and the aircraft in mint. An arrow on the edge points to an off-plot aircraft. Select **Start pass** before approaching, then **Stop pass** after passing the target. Use comparable start and stop locations, flight direction and sample rates each time. Position loss or a source change ends recording. The plot pause button affects plots only.
+4. Compare the closest approaches for the selected target. Mean miss is the average horizontal distance at closest approach. Mean east and north offsets show directional bias. RMS spread is the root mean squared distance of those points from their centroid. A small spread with a large miss means a repeatable offset. Export pass summaries as CSV. Routes and summaries persist in browser local storage, separately for demo and MAVLink. Replacing a route clears its summaries. Live results group by target across system IDs, so clear previous results to isolate a different vehicle.
+
+CSV example, with optional altitude in metres relative to home:
+
+```csv
+lat,lon,alt
+-35.363261,149.165230,60
+-35.362200,149.166000,70
+```
+
+WPL import skips home, non-positional commands and zero coordinate placeholders. Positional points are renumbered in route order. Only relative-altitude frames 3 and 6 supply vertical references. Other heights and map-drawn heights are unknown, rendered at the reference plane in 3D. The reference joins points with straight lines. There is no turn anticipation, spline, loiter or terrain model.
+
+Horizontal distances use a local WGS84 approximation for nearby flights. Path error is the shortest horizontal distance to the selected finite segment or polyline, including endpoint distance outside a leg. Vertical error is aircraft relative altitude minus linearly interpolated reference height at the horizontal projection. Keep the same home altitude across runs. RMS, nearest-rank P95, maximum and percentage inside tolerance use horizontal path errors. With no segment, the percentage uses target distance and path statistics are blank.
+
+The browser samples the latest position at up to 10 Hz and counts each received position update at most once per pass. Miss distance is the smallest sampled value. Sampling can miss the true closest approach. A stationary vehicle contributes samples. These measures describe the autopilot's reported position, not independently surveyed accuracy. GNSS bias, estimator drift, telemetry gaps and latency can affect them. Use independent ground truth for absolute accuracy checks.
+
+## Maps and terrain
+
+Use the **Offline** dropdown beside **3D View** and **Map**.
+
+- **Satellite** in 3D drapes Esri World Imagery over [Mapzen terrain tiles](https://registry.opendata.aws/terrain-tiles/). Rotate by dragging, zoom with the wheel and Shift-drag to pan.
+- **Map** with Satellite gives a north-up overhead view. **Streets · 2D** opens OpenStreetMap. Switching back to 3D from Streets selects Satellite.
+- **Offline** keeps the local metric grid for MAVLink or the simulated landscape for the demo. Select this to stop requesting tiles. Unavailable tiles can leave gaps. The grid remains available if the entire basemap cannot load.
+- **Accuracy → Draw on map** uses the same coordinates on each basemap. Use **Fit** to frame a route. Online layers need an initial position and cover Web Mercator latitudes up to 85°.
+
+The default is offline. Online tile requests reveal the approximate viewed area and client IP to the selected providers (Esri, AWS and/or OpenStreetMap). No MAVLink messages or route files are uploaded. The selection applies to the current tab, including source changes. Observe [OpenStreetMap's tile policy](https://operations.osmfoundation.org/policies/tiles/), [Esri imagery credits](https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer) and [terrain credits](https://github.com/tilezen/joerd/blob/master/docs/attribution.md).
+
+For near-ground starts (within 3 m relative altitude), the terrain elevation at the first fix sets the visual zero. For airborne starts the viewer infers home MSL as reported MSL minus relative altitude. The demo uses its synthetic origin. Aircraft symbols are raised slightly near the ground for visibility. Imagery and elevation can be outdated, offset or coarse. Terrain is for visual context only. Never infer clearance or obstacle separation from this view. Accuracy calculations continue using the original telemetry and waypoint coordinates.
+
+## Display and tests
+
+Drag to orbit, Shift-drag to pan, scroll to zoom and use the crosshair to toggle follow. The trash icon below it clears the drawn flight path in this tab only. Plots, the downloaded mission, waypoint results and pass history are kept, and the button is disabled while a pass is recording. Otherwise the path keeps the latest 1,500 points, about ten minutes. Offline live 3D uses a local grid at relative altitude zero. The map is a north-up metric plot centered initially on the first position. Neither provides terrain clearance. Aircraft models are symbolic and scaled for visibility. The synthetic landscape appears only in the demo. WebGL 2 is required for 3D. Three.js r169 is bundled as a classic script under its MIT license.
+
+```sh
+python3 -m unittest discover -s tests
+node tests/dashboard.js
+python3 tests/replay_serial.py /path/to/sitl/mav.tlog
+python3 tests/sitl.py ../ardupilot-4.4.4
+```
+
+The dashboard test uses a mock browser and renderer. The serial replay test needs a POSIX pseudo-terminal and a SITL log containing SIMSTATE. The live smoke test requires local sockets and a built ArduCopter binary. It starts a disarmed quad in a temporary directory on instance 78 with simulator file logging disabled, checks position and attitude through UDP and the HTTP event stream, then stops both processes.
+
+
+For an optional online browser test, run the viewer against the default Canberra SITL with a valid fix, install Playwright Core with `npm install --prefix .test-sitl/ui playwright-core` and run `node tests/maps.js` with Google Chrome installed. The test uses a fresh browser profile, downloads tiles for the test location and writes screenshots under `.test-sitl/ui`.

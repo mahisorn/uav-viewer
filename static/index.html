@@ -1,0 +1,145 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<link rel="icon" href="data:,">
+<title>Vector · UAV Viewer</title>
+<link rel="stylesheet" href="style.css">
+<script defer src="vendor/three.js"></script>
+<script defer src="scene.js"></script>
+<script defer src="accuracy.js"></script>
+<script defer src="geography.js"></script>
+<script defer src="mission.js"></script>
+<script defer src="app.js"></script>
+</head>
+<body>
+<header>
+<div class="brand"><svg width="36" height="36" viewBox="0 0 36 36"><path fill="#50ebbe" d="M1 6h8l10 17 10-17h6L19 34z"/><path fill="#50ebbe" d="M13 6h12l-6 10z"/></svg>Vector</div>
+<span class="subtitle">UAV Viewer</span>
+<div class="space"></div>
+<span id="status" class="badge"></span>
+<span class="clock"><i data-i="clock"></i><span id="time"></span> UTC</span>
+<button id="readWP" disabled title="Download the mission from the connected autopilot"><i data-i="map"></i><span id="readLabel">Read waypoints</span></button>
+<button id="accuracyBtn"><i data-i="focus"></i>Accuracy</button>
+<button id="connect"><i data-i="plug"></i>Connection</button>
+</header>
+<main>
+<section id="view">
+<div id="stage"></div><canvas id="map"></canvas><canvas id="routeOverlay"></canvas>
+<div class="views float"><button id="three" class="active"><i data-i="box"></i>3D View</button><button id="two"><i data-i="map"></i>Map</button>
+<select id="layer" aria-label="Map layer" title="Online layers request map tiles for the visible area from third parties">
+<option value="offline">Offline</option>
+<option value="satellite">Satellite</option>
+<option value="street">Streets · 2D</option>
+</select></div>
+<div class="controls">
+<button id="north" title="Face north"><svg width="44" height="44" viewBox="-22 -22 44 44"><text x="0" y="-11" fill="white" text-anchor="middle" font-size="9">N</text><path d="M0 -9L6 5H-6Z" fill="#ff705f"/><path d="M0 16L6 5H-6Z" fill="white"/></svg></button>
+<div class="float"><button id="plus" title="Zoom in"><i data-i="plus"></i></button><button id="minus" title="Zoom out"><i data-i="minus"></i></button></div>
+<button id="follow" class="float active" title="Follow aircraft"><i data-i="focus"></i></button>
+<button id="clearTrack" class="float" title="Clear flight path"><i data-i="trash"></i></button>
+<button id="displayBtn" class="float" title="Display options" aria-expanded="false"><i data-i="drone"></i></button>
+<button id="full" class="float" title="Toggle full screen"><i data-i="full"></i></button>
+</div>
+<div id="displayOptions" class="float" hidden>
+<label>Aircraft<select id="markerType"><option value="model">3D model</option><option value="arrow">Arrow</option><option value="dot">Dot</option></select></label>
+<label>Size <output id="scaleValue">100%</output></label>
+<input type="range" min="15" max="150" step="5" value="100" id="markerScale" aria-label="Aircraft size">
+<small>Map view uses an arrow or dot.</small>
+<label class="switch">Fog<input type="checkbox" id="fogOn" checked></label>
+<label class="switch">20 m contours<input type="checkbox" id="contours"></label>
+<small>Contours show on 3D terrain (demo or Satellite), in metres above home.</small>
+<div id="groundTools" hidden><div class="tools"><button id="setGround" title="Draw the ground at the aircraft's reported height. Display only.">Set ground at aircraft</button><button id="resetGround">Reset</button></div>
+<small id="groundInfo"></small></div>
+</div>
+<canvas id="symbol"></canvas>
+<button id="lastReach" class="float" hidden title="Show reached waypoint history"></button>
+<div id="notice"></div><div class="float" id="altWarning" role="status" hidden></div><div class="float" id="accuracyHud" hidden></div>
+<div class="coords float"><i data-i="pin"></i><span id="coords"></span></div>
+<span id="caption"></span>
+<div id="credits" hidden><a id="imagery" target="_blank" rel="noopener noreferrer" href="https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer">Esri, Vantor, Earthstar Geographics &amp; GIS User Community</a>
+<a id="streets" href="https://www.openstreetmap.org/copyright" target="_blank" rel="noopener noreferrer">© OpenStreetMap contributors</a>
+<a id="elevation" href="https://github.com/tilezen/joerd/blob/master/docs/attribution.md" target="_blank" rel="noopener noreferrer">Terrain © Mapzen &amp; contributors</a></div>
+</section>
+<section class="panel" id="telemetry">
+<div class="heading"><i data-i="pulse"></i>Flight telemetry<span class="space"></span><span id="armed" class="badge"></span></div>
+<div class="identity"><i data-i="drone"></i><b id="vehicle"></b><div class="space"></div><span id="mode"></span></div>
+<div class="instrument"><canvas id="horizon"></canvas></div>
+<div id="angles"></div><div id="metrics"></div>
+<div class="health"><i data-i="sat"></i><span id="gps"></span><div class="space"></div><i data-i="battery"></i><span id="battery"></span></div>
+</section>
+<section class="panel" id="accuracy" hidden>
+<div class="heading"><i data-i="focus"></i>Flight accuracy<div class="space"></div><button id="back" title="Show telemetry">✕</button></div>
+<div class="scroll">
+<div id="missionTools" hidden>
+<div id="planStatus" role="status"></div>
+<div id="missionReport"></div>
+<details id="missionItems" hidden>
+<summary id="itemCount"></summary>
+<div class="tableWrap"><table><thead><tr><th>Seq</th><th>Command</th><th>Frame</th><th>Display</th></tr></thead><tbody id="itemRows"></tbody></table></div>
+</details>
+<label id="usePlanLabel">Show aircraft mission<input type="checkbox" id="usePlan"></label>
+<label id="autoLabel">Follow active waypoint<input type="checkbox" checked id="autoWP"></label>
+<details id="arrivalTable"><summary id="arrivalTitle">Reached waypoints</summary>
+<div class="tableWrap"><table><thead><tr><th>WP</th><th>UTC</th><th>At trigger</th><th>Closest</th></tr></thead><tbody id="arrivals"></tbody></table></div>
+<p>Horizontal distance, in metres. Closest updates for 5 s after the trigger. A dash means no position was available.</p>
+<button id="arrivalCSV">Export results</button>
+</details></div>
+<div class="tools"><button id="edit">Edit route</button><button id="draw">Draw on map</button><button id="fit">Fit</button></div>
+<div id="hint"></div>
+<label>Target waypoint<select id="target"></select></label>
+<div id="targetInfo"></div>
+<div id="bullseye"><canvas id="offsetPlot"></canvas></div>
+<div id="accuracyStats">
+<div><small>To target · horizontal</small><strong id="miss"></strong></div>
+<div><small>Altitude vs target</small><strong id="dz"></strong></div>
+<div><small>Path error · horizontal</small><strong id="xte"></strong></div>
+<div><small>Altitude vs path</small><strong id="vertical"></strong></div>
+</div>
+<label>Compare with<select id="scope"><option>Nearest segment</option><option>Leg to target</option></select></label>
+<label>Horizontal tolerance (m)<input id="tolerance" type="number" min="0.01" step="0.1" value="5"></label>
+<div class="tools"><button id="record">Start pass</button><button id="export">Export CSV</button></div>
+<div id="progress"></div>
+<div class="summary"><b>Pass history</b><button id="erase">Clear</button></div>
+<div id="spread"></div><div id="passes"></div>
+</div>
+</section>
+<section class="panel" id="plots">
+<div class="heading"><i data-i="plot"></i>Live plots<div class="space"></div>
+<select aria-label="Plot fields" id="fields"><option>Motion</option><option>Attitude</option><option>Power</option><option>Speed</option><option>Accuracy</option></select>
+<select aria-label="Plot duration" id="range"><option>30 s</option><option selected>60 s</option><option>120 s</option></select>
+<button id="pause" title="Pause plots"><i data-i="pause"></i></button>
+</div>
+<div id="legend"></div>
+<div class="chart"><canvas id="graph"></canvas><div id="tip"></div></div>
+</section>
+<section class="panel" id="messages"><div class="heading"><i data-i="message"></i>Messages<div class="space"></div><button id="clear" title="Clear messages"><i data-i="trash"></i></button></div>
+<div id="log"></div></section>
+</main>
+<dialog id="settings">
+<div class="heading">Connection<div class="space"></div><button id="close" aria-label="Close">✕</button></div>
+<div class="body"><p id="details"></p><p id="link"></p>
+<form id="udpForm" hidden>
+<label for="udpPort">UDP listening port</label>
+<div class="portRow"><input id="udpPort" type="number" inputmode="numeric" min="1" max="65535" step="1" required><button id="applyPort" type="submit">Apply port</button></div>
+<div id="portResult" role="status"></div>
+<p>Changing ports resets the track, mission and results for all tabs on this server. Export results first. The change lasts until restart.</p>
+<p>Forward telemetry to this port. For MAVProxy on this computer, use</p>
+<code id="forwardCommand"></code>
+</form>
+<p>To change the bind address or use a serial device, restart with your source.</p>
+<code>python3 viewer.py --source /dev/ttyUSB0 --baud 57600</code>
+<p>The autopilot must already stream telemetry. Read waypoints requires a two-way link and sends mission download requests only. No flight commands are sent. Verify flight status with your primary ground station.</p>
+<div class="choices"><button id="demo">Demo flight</button><button id="live">Use MAVLink</button></div></div>
+</dialog>
+<dialog id="editor">
+<div class="heading">Reference route<div class="space"></div><button id="cancel" aria-label="Close">✕</button></div>
+<div class="body">
+<p>Enter one waypoint per line. Use latitude, longitude and optional altitude in metres relative to home. Import CSV or QGroundControl WPL 110. Only positional waypoints are used.</p>
+<input type="file" id="importFile" accept=".txt,.csv,.waypoints,.wpl">
+<textarea id="waypoints" spellcheck="false" aria-label="Waypoint coordinates" placeholder="-35.363261,149.165230,60"></textarea>
+<div class="tools"><button id="here">Add aircraft position</button><button id="baseline">Use recent track</button><button id="blank">Clear</button></div>
+<p id="routeError"></p>
+<p>Saving replaces the reference and its pass history in this browser. Export any results you want to keep first. Nothing is sent to the aircraft.</p>
+<div class="choices"><button id="saveRoute">Save route</button></div>
+</div></dialog>
+</body></html>

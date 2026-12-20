@@ -1,0 +1,6 @@
+__pycache__/
+.venv/
+.test-sitl/
+*.tlog
+.DS_Store
+.playwright-mcp/

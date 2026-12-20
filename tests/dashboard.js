@@ -1,0 +1,145 @@
+// Exercise the dashboard and Three.js scene in Node without a GPU or browser.
+const fs=require('node:fs'),vm=require('node:vm'),assert=require('node:assert/strict')
+const ctx=new Proxy({}, {get:(o,k)=>o[k] || (()=>ctx)})
+function element(){
+ return {
+  addEventListener(){},close(){},style:{setProperty(){}},classList:{add(){},toggle(){}},append(){},prepend(){},replaceChildren(){},
+  clientHeight:510,clientWidth:900,firstElementChild:{style:{}},getContext:()=>ctx,
+  click(){this.onclick()}
+ }
+}
+const ids={}
+for(const [,id] of fs.readFileSync('static/index.html','utf8').matchAll(/id="(.*?)"/g))ids[id]=element()
+for(const k of ['roll','pitch','heading','alt','speed','air','climb'])ids[k]=element()
+ids.fields.value='Motion';ids.range.value='60 s';ids.fogOn.checked=true;ids.contours.checked=false
+const page={
+ document:{getElementById:id=>ids[id],createElement:element,querySelectorAll:()=>[],createTextNode:x=>x},
+ console,performance,devicePixelRatio:1,location:{protocol:'http:'},
+ requestAnimationFrame(){},setInterval(){},EventSource:class {constructor(){page.events=this}}
+}
+page.window=page
+const run=s=>vm.runInNewContext(s,page)
+const load=f=>run(fs.readFileSync('static/'+f+'.js','utf8'))
+load('vendor/three')
+page.THREE.WebGLRenderer=class {
+ domElement=element()
+ setPixelRatio(){}getPixelRatio(){return 1}setSize(){}
+ render(scene,camera){
+  scene.updateMatrixWorld()
+  assert(camera.position.toArray().every(Number.isFinite))
+ }
+}
+load('scene');load('accuracy');load('geography');load('mission');load('app')
+const send=data=>page.events.onmessage({data:JSON.stringify(data)})
+send({data:{},events:[],session:1})
+run('frame(100)')
+assert.equal(ids.status.textContent,'Demo flight')
+assert(run('terrain.visible && track.children.length===2 && points.length>100'))
+const live=process.argv[2]?JSON.parse(fs.readFileSync(process.argv[2])):{data:{armed:true,mode:'AUTO',lat:1,lon:1,alt:430.178,roll:3,pitch:4,heading:90,vehicle:20},system:1,events:[],session:1}
+send(live);run('tick();frame(200)')
+assert.equal(ids.status.textContent,'Live MAVLink')
+assert.equal(ids.mode.textContent,live.data.mode)
+assert.equal(ids.alt.textContent,live.data.alt.toFixed(1))
+assert(run('!terrain.visible && aircraft.visible && wing.visible && points.length===1'))
+ids.two.click();run('frame(300)')
+ids.pause.click();assert(run('paused.length>0'))
+ids.three.click();page.events.onerror();run('tick();frame(400)')
+assert.equal(ids.status.textContent,'Link lost')
+assert.equal(ids.alt.textContent,'—')
+assert(run('!aircraft.visible'))
+console.log('PASS dashboard source switching, scene, instruments, plot hold and link loss')
+const check=expr=>assert(run(expr),expr)
+check('errors({lat:0,lon:0,alt:10},[{lat:0,lon:-.01,alt:0},{lat:0,lon:.01,alt:40}],1,true).vertical===-10')
+check('Math.abs(errors({lat:0,lon:0},[{lat:0,lon:.001},{lat:0,lon:.01}],1,false).xte-111.31949)<.001')
+check('Math.abs(errors({lat:.001,lon:0},[{lat:0,lon:-.01},{lat:0,lon:.01}],1,false).xte-110.574)<.001')
+check('errors({lat:0,lon:0},[{lat:0,lon:0},{lat:1,lon:1},{lat:1,lon:0}],2,true).xte>100000')
+check('errors({lat:0,lon:0},[{lat:0,lon:0},{lat:1,lon:1},{lat:1,lon:0}],2,false).xte===0')
+// Fog and contour switches. Fog defaults on; contours default off and are hooked only into terrain.
+run('switchSource(true);frame(450)')
+check('scene.fog.density>0 && contour.on.value===0')
+assert(ids.fogOn.checked===true && ids.contours.checked===false)
+ids.fogOn.checked=false;ids.fogOn.onchange();run('frame(490)')
+check('scene.fog.density===0')
+ids.fogOn.checked=true;ids.fogOn.onchange();run('frame(530)')
+check('scene.fog.density>0')
+ids.contours.checked=true;ids.contours.onchange()
+check('contour.on.value===1 && contour.step.value===20')
+check('terrain.children[0].material.customProgramCacheKey()==="contour" && !terrain.children[1].material.onBeforeCompile.length')
+ids.contours.checked=false;ids.contours.onchange();check('contour.on.value===0')
+console.log('PASS fog and contour switches')
+// Clearing the flight path keeps origin, plots and the live position; a pass locks the button.
+run('switchSource(true);frame(600)')
+check('points.length>100 && track.children.length===2')
+const plotted=run('samples.length'),anchor=run('origin')
+ids.clearTrack.click()
+check('points.length===0 && track.children.length===0 && path.length===0')
+assert.equal(run('samples.length'),plotted);assert.equal(run('origin'),anchor)
+run('started-=5000;tick()');check('points.length===1')
+ids.clearTrack.click();check('points.length===1')
+assert(!ids.clearTrack.disabled);run('toggleAccuracy()');ids.record.click()
+assert(ids.clearTrack.disabled);ids.record.click();assert(!ids.clearTrack.disabled);run('toggleAccuracy()')
+console.log('PASS clear flight path')
+check('parseRoute("QGC WPL 110\\n1 0 3 16 0 0 0 0 10 20 80 1")[0].alt===80')
+check('parseRoute("lat,lon,alt\\n1,2,3\\n3,4,")[1].alt===null')
+assert.throws(()=>run('parseRoute("999,1")'))
+run('switchSource(true);toggleAccuracy();fitRoute();frame(500);tick()')
+ids.record.click()
+run('tick();tick();tick()')
+ids.record.click()
+check('historyRows.length===1 && historyRows[0].n===3 && Number.isFinite(historyRows[0].rms_m)')
+console.log('PASS waypoint distance, endpoint clamping, leg selection, altitude interpolation, parsing and pass history')
+check('repeatability([{east_m:3,north_m:4,closest_m:5},{east_m:3,north_m:4,closest_m:5}]).spread===0')
+check('repeatability([{east_m:3,north_m:4,closest_m:5},{east_m:-3,north_m:-4,closest_m:5}]).spread===5')
+send(live);run('switchSource(false);replaceRoute([{lat:data.lat,lon:data.lon,alt:data.alt}]);tick()')
+ids.record.click()
+run('tick();tick();tick()')
+ids.record.click()
+check('historyRows[0].n===1 && historyRows[0].closest_m===0')
+console.log('PASS repeated offset vs scattered passes and duplicate position suppression')
+// A GPS fix can precede the estimator's first valid global position.
+run('switchSource(true)')
+const fix={...live, data:{...live.data,fix:6,alt:0,msl:0,lat:.0000569,lon:.000025}}
+send(fix)
+run('switchSource(false);tick()')
+check('origin===null && points.length===0 && position===null')
+send({...fix,data:{...fix.data,lat:13.670954,lon:99.732689,alt:77,msl:110}})
+run('tick()')
+check('origin.lat===13.670954 && position.x===0 && position.z===0 && points.length===1')
+// Even a larger startup offset outside the near-zero guard must re-anchor.
+send({...fix,data:{...fix.data,lat:0,lon:0.2}})
+run('tick()')
+check('origin.lat===0 && origin.lon===0.2 && points.length===1 && position.x===0')
+console.log('PASS invalid startup position and terrain origin recovery')
+// A parked aircraft reporting itself below home gets a warning. "Set ground" moves only the drawn ground.
+send({...fix,data:{...fix.data,lat:0,lon:0.2,alt:-12,speed:0}});run('tick()')
+assert(!ids.altWarning.hidden);assert.match(ids.altWarning.textContent,/12\.0 m below home/)
+assert(!ids.groundTools.hidden && !ids.setGround.disabled && ids.resetGround.disabled)
+ids.setGround.click();run('frame(700)')
+check('groundY===-12 && grid.position.y===-12 && geography.surface.position.y===-12')
+check('data.alt===-12')
+assert.match(ids.groundInfo.textContent,/12\.0 m below home/)
+assert(!ids.resetGround.disabled)
+send({...fix,data:{...fix.data,lat:0,lon:0.2,alt:-12,speed:6}});run('tick()')
+assert(ids.altWarning.hidden)
+send({...fix,data:{...fix.data,lat:0,lon:0.2,alt:-2,speed:0}});run('tick()')
+assert(ids.altWarning.hidden)
+ids.resetGround.click();check('groundY===0 && grid.position.y===0')
+ids.setGround.click();run('switchSource(true)');check('groundY===0');assert(ids.groundTools.hidden)
+run('switchSource(false);tick()')
+console.log('PASS below-home warning and display-only ground shift')
+const profile={...live,session:'mission-test',data:{...live.data,mission:5},plan:{revision:1,completed:1,success:true,busy:false,version:0,status:'2 waypoints loaded',route:[{seq:2,lat:1,lon:1,alt:10},{seq:5,lat:1.001,lon:1,alt:10}],results:[]}}
+send(profile)
+run('tick()')
+check('showMission && route.length===2 && wpNumber(target)===5')
+send({...profile,plan:{revision:1,completed:1,success:true,busy:false,version:1,results:[{time:Date.now(),seq:5,trigger:22,closest:3,updating:false}]}})
+run('tick()')
+assert.match(ids.lastReach.textContent,/WP 5 reached · Closest 3.00 m/)
+assert.match(ids.lastReach.textContent,/At trigger 22.00 m/)
+ids.markerType.value='arrow'
+ids.markerScale.value='45'
+run('appearance();view(false);frame(800)')
+check('!aircraft.visible && markerScale===.45')
+ids.usePlan.checked=false
+ids.usePlan.onchange()
+check('!showMission && route.length===0')
+console.log('PASS downloaded route, sequence tracking, result and aircraft symbol')
