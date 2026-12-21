@@ -118,6 +118,7 @@ The browser samples the latest position at up to 10 Hz and counts each received 
 Use the **Offline** dropdown beside **3D View** and **Map**.
 
 - **Satellite** in 3D drapes Esri World Imagery over [Mapzen terrain tiles](https://registry.opendata.aws/terrain-tiles/). Rotate by dragging, zoom with the wheel and Shift-drag to pan.
+- In both **3D View** and **Map**, zooming past the available satellite detail enlarges lower-resolution imagery for the same area. It may look softer at close range. The viewer checks progressively coarser tiles down to zoom level 13.
 - **Map** with Satellite gives a north-up overhead view. **Streets · 2D** opens OpenStreetMap. Switching back to 3D from Streets selects Satellite.
 - **Offline** keeps the local metric grid for MAVLink or the simulated landscape for the demo. Select this to stop requesting tiles. Unavailable tiles can leave gaps. The grid remains available if the entire basemap cannot load.
 - **Accuracy → Draw on map** uses the same coordinates on each basemap. Use **Fit** to frame a route. Online layers need an initial position and cover Web Mercator latitudes up to 85°.
