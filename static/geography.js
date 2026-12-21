@@ -7,20 +7,25 @@ const geography=(()=>{
  const tileX=(lon,n)=>(lon+180)*n/360
  const tileY=(lat,n)=>(1-Math.asinh(Math.tan(lat*rad))/PI)*n/2
  const latitude=(y,n)=>Math.atan(Math.sinh(PI*(1-2*y/n)))/rad
- const demZ=13
+ const demZ=13,minSatelliteFallback=13
  let datum=null, stamp=0, pending=false, failed=false, missing=false
  const urls={
-  satellite:(z,x,y)=>'https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/'+z+'/'+y+'/'+x,
+  // Ask for a missing tile error instead of Esri's grey placeholder JPEG.
+  satellite:(z,x,y)=>'https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/'+z+'/'+y+'/'+x+'?blankTile=false',
   street:(z,x,y)=>'https://tile.openstreetmap.org/'+z+'/'+x+'/'+y+'.png',
   dem:(z,x,y)=>'https://s3.amazonaws.com/elevation-tiles-prod/terrarium/'+z+'/'+x+'/'+y+'.png'
  }
- function discard(tile){
+ function removeMesh(tile){
   if(tile.mesh){
    surface.remove(tile.mesh)
    tile.mesh.geometry.dispose()
    tile.mesh.material.map.dispose()
    tile.mesh.material.dispose()
+   tile.mesh=null
   }
+ }
+ function discard(tile){
+  removeMesh(tile)
   tile.image.onload=tile.image.onerror=null
  }
  function reset(){
@@ -33,11 +38,12 @@ const geography=(()=>{
   else view(topView)
   if(!topView&&layer.value==='satellite')tilt=.61
  }
- function fetchTile(type,z,x,y){
+ function requestTile(type,z,x,y,cachedOnly=false){
   const n=2**z
   if(y<0||y>=n)return null
   const key=[type,z,x,y].join('/')
   let item=cache.get(key)
+  if(cachedOnly)return item
   if(item?.retry && Date.now()>=item.retry){
    discard(item);cache.delete(key);item=null
   }
@@ -64,9 +70,40 @@ const geography=(()=>{
    image.src=urls[type](z,wrap(x,n),y)
   }
   item.stamp=stamp
-  if(item.retry)failed=true
-  else if(!item.ready)pending=true
-  return item.ready?item:null
+  return item
+ }
+ function useImage(tile,image,factor){
+  if(tile.source!==image){
+   removeMesh(tile)
+   tile.source=image
+   tile.factor=factor
+  }
+  return tile
+ }
+ function fetchTile(type,z,x,y,refinement=false){
+  const item=requestTile(type,z,x,y)
+  if(!item)return null
+  if(item.ready)return useImage(item,item.image,1)
+  // Optional 3D detail already has a base mesh underneath it.
+  if(refinement)return null
+  let loading=!item.retry
+  if(type==='satellite'){
+   // Keep cached imagery while zooming. Only request coarser levels after
+   // a miss, stopping at the regional overview to bound retries on outages.
+   for(let level=z-1;level>=minSatelliteFallback;level--){
+    const factor=2**(z-level)
+    const parent=requestTile(type,level,Math.floor(x/factor),Math.floor(y/factor),loading)
+    if(!parent)continue
+    if(parent.ready){
+     parent.stamp=stamp
+     return useImage(item,parent.image,factor)
+    }
+    if(!parent.retry)loading=true
+   }
+  }
+  if(loading)pending=true
+  else failed=true
+  return null
  }
  function begin(){
   stamp++;pending=failed=missing=false
@@ -116,7 +153,9 @@ const geography=(()=>{
    const tile=fetchTile(layer.value,z,x,y)
    if(!tile)continue
    const left=X(geo.X(x,n)),top=Y(geo.Z(y,n))
-   c.drawImage(tile.image,left,top,X(geo.X(x+1,n))-left+.6,Y(geo.Z(y+1,n))-top+.6)
+   const {source,factor}=tile,size=256/factor
+   c.drawImage(source,wrap(x,factor)*size,wrap(y,factor)*size,size,size,
+    left,top,X(geo.X(x+1,n))-left+.6,Y(geo.Z(y+1,n))-top+.6)
    drawn=true
   }
   end('North up · '+(layer.value==='street'?'Streets':'Satellite'))
@@ -149,7 +188,13 @@ const geography=(()=>{
    pos.setXYZ(i,geo.X(x+i%(steps+1)/steps,n),elevations[i],geo.Z(y+Math.floor(i/(steps+1))/steps,n))
   }
   geometry.computeVertexNormals()
-  const texture=new T.Texture(tile.image)
+  const texture=new T.Texture(tile.source)
+  if(tile.factor>1){
+   // XYZ rows start at the north edge. Texture V starts at the south edge.
+   const f=tile.factor
+   texture.repeat.set(1/f,1/f)
+   texture.offset.set(wrap(x,f)/f,1-(wrap(y,f)+1)/f)
+  }
   texture.colorSpace=T.SRGBColorSpace
   texture.anisotropy=4;texture.needsUpdate=true
   tile.mesh=new T.Mesh(geometry,contoured(new T.MeshBasicMaterial({map:texture,side:T.DoubleSide})))
@@ -189,7 +234,7 @@ const geography=(()=>{
     if(z<19 && radius<geo.scale*360/n*1.25){
      const children=[]
      for(let j=0;j<2;j++)for(let i=0;i<2;i++){
-      const child=fetchTile('satellite',z+1,x*2+i,y*2+j)
+      const child=fetchTile('satellite',z+1,x*2+i,y*2+j,true)
       if(!child||datum==null)continue
       if(!child.mesh)build(child,geo,x*2+i,y*2+j,z+1,demLevel,sampleHeight)
       if(child.mesh)children.push(child.mesh)

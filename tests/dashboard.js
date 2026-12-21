@@ -150,6 +150,61 @@ ids.usePlan.onchange()
 check('!showMission && route.length===0')
 console.log('PASS downloaded route, sequence tracking, result and aircraft symbol')
 
+// At the intersection of four tiles, each fallback must use a different corner.
+{
+ const {page,run,ids}=dashboard(false),draws=[],requests=[]
+ page.canvas={drawImage:(...args)=>draws.push(args)}
+ page.Image=class {
+  set src(url){
+   if(url.includes('terrarium'))return this.onload()
+   assert(url.endsWith('?blankTile=false'))
+   this.level=Number(url.split('/').at(-3))
+   requests.push(this)
+   if(this.level===17)this.onload()
+  }
+ }
+ ids.layer.value='satellite'
+ run('demo=false;origin={lat:0,lon:0,alt:20,msl:20};center.set(0,0,0);view(true)')
+ function flat(level){
+  draws.length=0
+  return run('geography.flat(canvas,2,2,256*2**'+level+'/(111195*360),x=>x,y=>y)')
+ }
+ assert(flat(17))
+ assert(flat(19)) // While 19 loads, reuse cached 17 without requesting 18.
+ assert.deepEqual(draws.map(d=>d.slice(1,5)),[[192,192,64,64],[192,0,64,64],[0,192,64,64],[0,0,64,64]])
+ assert.equal(requests.length,8)
+ requests[4].onload()
+ for(const image of requests.slice(5))image.onerror()
+ assert(flat(19))
+ assert.deepEqual(draws.map(d=>d[0].level),[19,17,17,17])
+ for(const image of requests.slice(8))image.onerror()
+ assert(flat(19))
+ assert.equal(ids.caption.textContent,'North up · Satellite')
+
+ // Start cold in 3D. Simulate missing imagery above 17 and flat elevation.
+ ctx.getImageData=()=>({data:new Uint8Array(256*256*4)})
+ run('geography.reset();view(false);geography.relief(90)')
+ for(const image of requests.filter(i=>i.level>17&&i.onerror))image.onerror()
+ run('geography.relief(90)')
+ delete ctx.getImageData
+ const textures=run('geography.surface.children.filter(m=>m.visible).map(m=>m.material.map)')
+ assert(textures.length>0)
+ assert(textures.every(t=>t.image.level===17&&t.repeat.x===.5&&t.repeat.y===.5))
+ // The first four meshes surround (0,0), ordered north to south, west to east.
+ assert.deepEqual(Array.from(textures.slice(0,4),t=>[t.offset.x,t.offset.y]),[[.5,0],[0,0],[.5,.5],[0,.5]])
+ assert.match(ids.caption.textContent,/3D terrain/)
+
+ run('geography.reset();view(true)')
+ const levels=[]
+ page.Image=class {
+  set src(url){levels.push(Number(url.split('/').at(-3)));this.onerror()}
+ }
+ assert(!flat(19))
+ assert.equal(Math.min(...levels),13)
+ assert.equal(ids.caption.textContent,'Tiles unavailable')
+ console.log('PASS cached satellite zoom, mixed coverage and 3D texture fallback')
+}
+
 // Frames packed with pymavlink, including truncated MAVLink 2 payloads.
 const frames={
  heartbeat:'fd090000000c0100000003000000020381040317a3',
