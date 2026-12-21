@@ -3,7 +3,7 @@ const fs=require('node:fs'),vm=require('node:vm'),assert=require('node:assert/st
 const ctx=new Proxy({}, {get:(o,k)=>o[k] || (()=>ctx)})
 function element(){
  return {
-  addEventListener(){},close(){},style:{setProperty(){}},classList:{add(){},toggle(){}},append(){},prepend(){},replaceChildren(){},
+  remove(){},setAttribute(){},addEventListener(){},close(){},style:{setProperty(){}},classList:{add(){},remove(){},toggle(){}},append(){},prepend(){},replaceChildren(){},
   clientHeight:510,clientWidth:900,firstElementChild:{style:{}},getContext:()=>ctx,
   click(){this.onclick()}
  }
@@ -12,6 +12,7 @@ function dashboard(server){
  const ids={}
  for(const [,id] of fs.readFileSync('static/index.html','utf8').matchAll(/id="(.*?)"/g))ids[id]=element()
  for(const k of ['roll','pitch','heading','alt','speed','air','climb'])ids[k]=element()
+ ids.systemFilter.value='';ids.systemFilter.validity={};ids.bridgePort.value='8765'
  ids.fields.value='Motion';ids.range.value='60 s';ids.fogOn.checked=true;ids.contours.checked=false
  const page={
   document:{documentElement:{hasAttribute:key=>server&&key==='data-viewer-server'},
@@ -32,7 +33,7 @@ function dashboard(server){
    assert(camera.position.toArray().every(Number.isFinite))
   }
  }
- load('scene');load('accuracy');load('geography');load('mission');load('mavlink');load('app')
+ load('scene');load('flightpath');load('accuracy');load('geography');load('mission');load('mavlink');load('fleet');load('app')
  return {page,run,ids}
 }
 const {page,run,ids}=dashboard(true)
@@ -40,6 +41,8 @@ const send=data=>page.events.onmessage({data:JSON.stringify(data)})
 send({data:{},events:[],session:1})
 run('frame(100)')
 assert.equal(ids.status.textContent,'Demo flight')
+assert.match(ids.airTime.textContent,/^00:01:0[89]$/)
+assert(ids.timeEstimate.hidden)
 assert(run('terrain.visible && track.children.length===2 && points.length>100'))
 const live=process.argv[2]?JSON.parse(fs.readFileSync(process.argv[2])):{data:{armed:true,mode:'AUTO',lat:1,lon:1,alt:430.178,roll:3,pitch:4,heading:90,vehicle:20},system:1,events:[],session:1}
 send(live);run('tick();frame(200)')
@@ -51,6 +54,7 @@ ids.two.click();run('frame(300)')
 ids.pause.click();assert(run('paused.length>0'))
 ids.three.click();page.events.onerror();run('tick();frame(400)')
 assert.equal(ids.status.textContent,'Link lost')
+assert.equal(ids.airTime.textContent,'—')
 assert.equal(ids.alt.textContent,'—')
 assert(run('!aircraft.visible'))
 console.log('PASS dashboard source switching, scene, instruments, plot hold and link loss')
@@ -184,14 +188,25 @@ console.log('PASS downloaded route, sequence tracking, result and aircraft symbo
  // Start cold in 3D. Simulate missing imagery above 17 and flat elevation.
  ctx.getImageData=()=>({data:new Uint8Array(256*256*4)})
  run('geography.reset();view(false);geography.relief(90)')
- for(const image of requests.filter(i=>i.level>17&&i.onerror))image.onerror()
- run('geography.relief(90)')
+ for(let i=0;i<40&&ids.caption.textContent!=='3D terrain · Relative altitude';i++){
+  for(const image of requests.filter(i=>i.level>17&&i.onerror))image.onerror()
+  run('geography.relief(90)')
+ }
  delete ctx.getImageData
  const textures=run('geography.surface.children.filter(m=>m.visible).map(m=>m.material.map)')
  assert(textures.length>0)
  assert(textures.every(t=>t.image.level===17&&t.repeat.x===.5&&t.repeat.y===.5))
- // The first four meshes surround (0,0), ordered north to south, west to east.
- assert.deepEqual(Array.from(textures.slice(0,4),t=>[t.offset.x,t.offset.y]),[[.5,0],[0,0],[.5,.5],[0,.5]])
+ // Requests complete in batches. Check each quadrant by position, independent of load order.
+ const corners=run(`geography.surface.children.filter(m=>m.visible).map(m=>{
+  const p=m.geometry.attributes.position
+  const x=(p.getX(0)+p.getX(p.count-1))/2,z=(p.getZ(0)+p.getZ(p.count-1))/2
+  return {x,z,t:m.material.map}
+ }).filter(p=>Math.abs(p.x)<100&&Math.abs(p.z)<100)`)
+ assert.equal(corners.length,4)
+ for(const {x,z,t} of corners){
+  assert.equal(t.offset.x,x<0?.5:0)
+  assert.equal(t.offset.y,z<0?0:.5)
+ }
  assert.match(ids.caption.textContent,/3D terrain/)
 
  run('geography.reset();view(true)')
@@ -205,10 +220,141 @@ console.log('PASS downloaded route, sequence tracking, result and aircraft symbo
  console.log('PASS cached satellite zoom, mixed coverage and 3D texture fallback')
 }
 
+// Simulate 100 km at 20 m/s with a turn across the date line. Retain the
+// older leg on the map without expanding the 3D geometry or plot history.
+{
+ const {run,ids}=dashboard(true)
+ run(`
+  switchSource(false)
+  samples=[];origin={lat:13.7,lon:179.8,msl:100,alt:80}
+  const longProj=projection()
+  const at=(x,z)=>({lat:longProj.latitude(z),lon:wrapLongitude(origin.lon+x/longProj.scale),alt:80})
+  for(let i=0;i<=12500;i++){
+   const d=at(Math.min(i*8,40000),Math.max(0,i*8-40000))
+   checkPosition(d)
+   sample(d,i*400)
+  }
+  rebuild(points)
+ `)
+ assert(run('points.length===1500&&samples.length<310&&archives.get(points).length<=4096'))
+ assert(run('archives.get(points)[0].x===0&&archives.get(points).some(p=>Math.abs(p.x-40000)<.01&&Math.abs(p.z)<.01)'))
+ assert(run('Math.abs(position.x-40000)<.01&&Math.abs(position.z-60000)<.01'))
+ assert(run('Math.abs(longProj.south(longProj.latitude(500000))-500000)<.001'))
+ assert(run('Math.abs(eastScale(0)-111319.49079)<.001&&Math.abs(northing(1)-110574.389)<.01'))
+ const oldBuffer=run('track.children[0].geometry')
+ ids.overview.click()
+ assert(run('overview&&topView&&!following&&distance>10000&&Math.abs(center.z-30000)<.1'))
+ run('frame(100);sample(at(40000,75000),6000000);rebuild(points);fitFlight()')
+ assert(run('points.at(-1).gap&&archives.has(points)&&Math.abs(center.z-37500)<.1'))
+ ids.three.click()
+ assert(run('!overview&&!topView&&following&&distance===178&&track.children[0].geometry.drawRange.count===1498*12'))
+ assert.equal(run('track.children[0].geometry'),oldBuffer)
+ run('replaceRoute([at(0,0),at(0,500000)]);fitRoute()')
+ assert(run('topView&&distance>=250000&&Math.abs(center.z-250000)<.1'))
+ ids.clearTrack.click()
+ assert(run('!archives.has(points)&&points.length===0'))
+ run(`
+  const breaks=[]
+  for(let i=0;i<12000;i++)recordPoint(breaks,{x:i,z:i%2,t:i*3000})
+ `)
+ assert(run('archives.get(breaks).length<=4096&&archives.get(breaks).slice(1).every(p=>p.gap)'))
+ console.log('PASS 100 km trail, date line, gaps, buffer reuse and 500 km route fit')
+}
+
+{
+ const {run,ids,page}=dashboard(false),loads=[]
+ page.Image=class {
+  set src(url){loads.push(this);this.z=Number(url.split('/').at(-3))}
+ }
+ ids.layer.value='satellite'
+ ids.mapDetail.value='high'
+ ids.tileLimit.value='96'
+ run(`
+  switchSource(false);origin={lat:13.7,lon:100,msl:100,alt:80};view(true)
+  const flatView=()=>geography.flat(map.getContext('2d'),1200,800,1,x=>x,z=>z)
+  flatView()
+ `)
+ assert.equal(loads.length,8)
+ assert.equal(run('geography.loading'),8)
+ run('flatView();flatView()')
+ assert.equal(loads.length,8)
+ const first=loads[0].z
+ for(const image of loads)image.onload()
+ ids.layer.value='offline';ids.layer.onchange()
+ ids.layer.value='satellite';ids.layer.onchange()
+ assert(run('flatView()')) // Completed tiles survived the layer change.
+ const pending=loads.filter(i=>i.onload)
+ run('geography.reset()')
+ assert(pending.every(i=>!i.onload))
+ ids.mapDetail.value='low'
+ run('flatView()')
+ assert.equal(run('geography.loading'),4)
+ assert.equal(loads.at(-1).z,first-1)
+ page.Image=class {set src(url){this.onload()}}
+ run('geography.reset();for(let i=0;i<100;i++){center.x=i*1000;flatView()}')
+ assert(run('geography.cached<=96&&geography.loading===0'))
+ assert.match(ids.tileStats.textContent,/Data saver/)
+ let clock=0
+ page.performance={now:()=>clock}
+ page.Image=class {set src(url){loads.push(this)}}
+ ids.mapDetail.value='auto'
+ run('geography.reset();flatView()')
+ clock=1600
+ run('flatView();flatView()')
+ assert.match(ids.tileStats.textContent,/Data saver/)
+ clock=17000
+ run('flatView()')
+ assert.equal(run('geography.loading'),0)
+ run('geography.reset()')
+ console.log('PASS tile load limits, reuse, cancellation, data saver and cache eviction')
+}
+
+{
+ const {run,ids,page}=dashboard(false)
+ const urls=[],revoked=[]
+ page.URL={createObjectURL:file=>'blob:'+file.webkitRelativePath,revokeObjectURL:url=>revoked.push(url)}
+ page.Image=class {
+  set src(url){urls.push(url);this.onload()}
+ }
+ ids.tileFiles.files=[{webkitRelativePath:'example/notes.txt'}]
+ ids.tileFiles.onchange()
+ assert.match(ids.tileInfo.textContent,/No XYZ/)
+ ids.tileFiles.files=[{webkitRelativePath:'example/imagery/0/0/0.png'}]
+ ids.tileFiles.onchange()
+ assert.equal(ids.layer.value,'local')
+ run('view(true);frame(100);view(false);for(let i=0;i<20;i++)geography.relief(178)')
+ assert(run('geography.surface.visible'))
+ assert.match(ids.caption.textContent,/Flat ground/)
+ assert(urls.length&&urls.every(url=>url==='blob:example/imagery/0/0/0.png'))
+ assert.deepEqual(urls,revoked)
+ // An incomplete local DEM must not trigger a request to an online service.
+ ids.tileFiles.files.push({webkitRelativePath:'example/terrarium/13/0/0.png'})
+ ids.tileFiles.onchange()
+ run('geography.relief(178)')
+ assert(!run('geography.surface.visible'))
+ for(const x of [4095,4096])for(const y of [4095,4096]){
+  ids.tileFiles.files.push({webkitRelativePath:'example/terrarium/13/'+x+'/'+y+'.png'})
+ }
+ ctx.getImageData=()=>({data:new Uint8Array(256*256*4)})
+ ids.tileFiles.onchange()
+ run('demo=false;demoScene=false;origin={lat:0,lon:0,alt:0,msl:0};center.set(0,0,0);for(let i=0;i<20;i++)geography.relief(178)')
+ delete ctx.getImageData
+ assert(run('geography.surface.visible'))
+ assert.match(ids.caption.textContent,/3D terrain/)
+ assert(urls.every(url=>url.startsWith('blob:')))
+ console.log('PASS local XYZ imagery, missing terrain and no network fallback')
+}
+
 // Frames packed with pymavlink, including truncated MAVLink 2 payloads.
 const frames={
+ ground:'fd020000000c01f500000001cb53',
+ takeoff:'fd020000000c01f5000000037b60',
+ flying:'fd020000000c01f500000002a379',
+ landing:'fd020000000c01f500000004732d',
  heartbeat:'fd090000000c0100000003000000020381040317a3',
  v1:'fe09000c01000300000002038104031d6f',
+ otherPosition:'fd1c0000000d0121000009000000f0bbbf07c052023b38320400c8af00002c0190019cfffc082574',
+ secondPosition:'fd1c0000000c0121000009000000b09cbf074014023b280b0400084c01002c0190019cfffc0854c8',
  other:'fd090000000d010000000300000002038104033deb',
  position:'fd1c0000000c012100000900000080a4bf078033023b90d00300f82401002c0190019cffffff0090',
  gps:'fd1e0000000c01180000160000000000000000000000000000000000000000000000000000000311fa22',
@@ -224,26 +370,58 @@ rx.feed(bytes('position'),0)
 const bad=bytes('heartbeat')
 bad[10]^=1
 rx.feed(bad,0)
-assert.equal(rx.system,null)
+assert.equal(rx.systems.size,0)
 rx.feed([0xfe,255,0,12,1,255,0xfe,255,0,12,1,0],0)
 for(const b of bytes('v1'))rx.feed([b],0)
-assert.equal(rx.system,12)
-assert.equal(rx.snapshot(0).data.lat,undefined)
+const sys=rx.systems.get(12)
+assert(sys)
+assert.equal(sys.snapshot(0).lat,undefined)
 rx.feed(bytes('other','position','gps','attitude','status','power','air'),10)
-const snapshot=rx.snapshot(100)
-assert.equal(snapshot.system,12)
-assert.equal(snapshot.events[0][2],'Test flight')
-const d=snapshot.data
+assert.equal(rx.systems.size,2)
+assert.equal(rx.systems.get(13).snapshot(100).lat,undefined)
+assert.equal(sys.events[0][2],'Test flight')
+const d=sys.snapshot(100)
 assert.deepEqual([d.mode,d.armed,d.lat,d.lon,d.alt,d.msl,d.speed,d.climb,d.heading,d.fix,d.sats,d.air,d.volts,d.amps,d.battery],
  ['AUTO',true,13,99,75,250,5,1,null,3,17,10,15.9,1.1,72])
 assert(Math.abs(d.roll-5.73)<.01&&Math.abs(d.yaw-342.81)<.01)
 rx.feed(bytes('battery','heartbeat'),2500)
-assert.equal(rx.snapshot(3100).data.volts,12.3)
-assert.equal(rx.snapshot(3100).data.lat,undefined)
-assert.equal(rx.snapshot(3100).data.sats,17)
-assert.equal(rx.snapshot(5100).data.sats,undefined)
-assert.deepEqual(Object.keys(rx.snapshot(5500).data),[])
-console.log('PASS MAVLink framing, CRC, system lock, unit conversion and expiry')
+assert.equal(sys.snapshot(3100).volts,12.3)
+assert.equal(sys.snapshot(3100).lat,undefined)
+assert.equal(sys.snapshot(3100).sats,17)
+assert.equal(sys.snapshot(5100).sats,undefined)
+assert.deepEqual(Object.keys(sys.snapshot(5500)),[])
+console.log('PASS MAVLink framing, CRC, system isolation, unit conversion and expiry')
+
+{
+ const timer=run('new FlightTimer()'),stream=run('new MavlinkReceiver()')
+ function observe(state,now){
+  stream.feed(bytes('heartbeat','position',state),now)
+  return timer.update(stream.systems.get(12).snapshot(now),now)
+ }
+ assert.equal(observe('ground',0),0) // Armed and 75 m relative, but explicitly on ground.
+ assert.equal(observe('ground',2000),0)
+ assert.equal(observe('takeoff',2500),0)
+ assert.equal(observe('flying',4500),2000)
+ assert.equal(observe('landing',5000),2500)
+ assert.equal(observe('ground',5700),3200)
+ assert.equal(observe('ground',7200),3200)
+ assert(!timer.estimated)
+ assert.equal(observe('takeoff',8000),0)
+ assert.equal(observe('flying',9500),1500)
+ assert.equal(timer.update({},12500),null)
+ assert.equal(observe('flying',14000),1500)
+ assert(timer.estimated)
+ assert.equal(timer.update({armed:false},15000),2500)
+ assert.equal(timer.update({armed:false},16000),2500)
+ assert.equal(timer.update({armed:true},17000),null)
+ assert.equal(timer.update({armed:true,alt:3},18000),0)
+ assert.equal(timer.update({armed:true,alt:1.5},19000),1000)
+ assert.equal(timer.update({armed:true,alt:0},20000),2000)
+ assert.equal(timer.update({armed:true,alt:0},21000),2000)
+ assert(timer.estimated)
+ assert.equal(run('durationText(90061000)'),'25:01:01')
+ console.log('PASS time in air, landing, restart, missing telemetry and altitude estimate')
+}
 
 async function hosted(){
  const {page,run,ids}=dashboard(false)
@@ -271,7 +449,7 @@ async function hosted(){
   run('tick();details()')
   assert.equal(ids.status.textContent,'Live MAVLink')
   assert.equal(ids.alt.textContent,'75.0')
-  assert(ids.readWP.disabled&&!ids.disconnect.hidden)
+  assert(ids.readWP.disabled&&!ids.addInput.hidden)
   await ids.disconnect.onclick()
   await done
   assert.equal(ids.alt.textContent,'—')
@@ -317,4 +495,111 @@ async function hosted(){
  }
  console.log('PASS direct binary WebSockets, address validation, text rejection and disconnect')
 }
-hosted().catch(err=>{console.error(err);process.exitCode=1})
+async function multiple(){
+ const {page,run,ids}=dashboard(false)
+ let clock=0
+ page.performance={now:()=>clock}
+ const storage=new Map(),requests=[]
+ page.localStorage={getItem:key=>storage.get(key)||null,setItem:(key,value)=>storage.set(key,value)}
+ const streams=[]
+ page.fetch=async url=>{
+  requests.push(url)
+  return new Response(new ReadableStream({start(controller){streams.push(controller)}}))
+ }
+ const settle=async()=>{
+  await new Promise(resolve=>setImmediate(resolve))
+  run('tick();frame(lastRender+100)')
+ }
+ ids.inputKind.value='bridge'
+ for(const invalid of ['','0','1.2','65536','1e3']){
+  ids.bridgePort.value=invalid
+  await ids.bridgeConnect.onclick()
+  assert.match(ids.inputResult.textContent,/65535/)
+ }
+ ids.bridgePort.value='8801'
+ ids.bridgePort.oninput()
+ assert.match(ids.bridgeCommands.textContent,/--port 8801/)
+ ids.systemFilter.value='256'
+ await ids.bridgeConnect.onclick()
+ assert.equal(requests.length,0)
+ ids.systemFilter.value=''
+ const first=ids.bridgeConnect.onclick()
+ await settle()
+ streams[0].enqueue(bytes('heartbeat','position','attitude','other','otherPosition'))
+ await settle()
+ clock=1500
+ await settle()
+ assert.equal(ids.airTime.textContent,'00:00:01')
+ assert(!ids.timeEstimate.hidden)
+ assert.equal(run('fleet.size'),2)
+ assert(run('!track.children.length&&fitting&&selected.system===12&&!aircraft.visible'))
+ assert(!ids.fleet.hidden)
+ const [a,b]=run('[...fleet.values()]')
+ assert(a.visual.aircraft.visible&&!b.visual.aircraft.visible)
+ assert.notEqual(a.color,b.color)
+ assert.equal(a.position.y,75)
+ assert.equal(b.position.y,100) // MSL 275, shared home 175, relative altitude 45.
+ assert(b.position.x>80&&b.position.z< -60)
+ run('replaceRoute([{lat:13,lon:99,alt:75}]);tick()')
+ ids.record.click()
+ run('tick()')
+ b.button.click()
+ assert.equal(ids.alt.textContent,'45.0')
+ assert(run('!fitting&&following&&!run&&!historyRows.length&&!route.length'))
+ a.button.click()
+ assert(run('historyRows.length===1&&historyRows[0].system===12&&route.length===1'))
+ ids.addInput.click()
+ assert.equal(ids.bridgePort.value,'8802')
+ ids.bridgePort.value='8801'
+ await ids.bridgeConnect.onclick()
+ assert.match(ids.inputResult.textContent,/already connected/)
+ ids.bridgePort.value='8802'
+ ids.systemFilter.value='12'
+ const second=ids.bridgeConnect.onclick()
+ await settle()
+ streams[1].enqueue(bytes('other','otherPosition','v1','secondPosition','attitude'))
+ await settle()
+ assert.deepEqual(requests,['http://127.0.0.1:8801/mavlink','http://127.0.0.1:8802/mavlink'])
+ assert.equal(run('fleet.size'),3)
+ const c=run('[...fleet.values()][2]')
+ assert(c.visual.aircraft.visible)
+ assert.match(c.label,/8802/)
+ assert.match(a.label,/8801/)
+ c.button.click()
+ assert.equal(ids.airTime.textContent,'00:00:00')
+ clock=2500
+ run('tick()')
+ assert.equal(ids.airTime.textContent,'00:00:01')
+ assert.equal(ids.alt.textContent,'85.0')
+ assert(run('!route.length&&!historyRows.length&&samples.every(p=>p.alt===85)'))
+ for(const v of [a,b,c])v.points[0].t-=500
+ run('tick()')
+ ids.clearTrack.click()
+ assert(!c.points.length&&b.points.length===2&&a.visual.track.children.length===2)
+ ids.two.click();ids.fitAll.click()
+ run('tick();frame(lastRender+100)')
+ assert(run('topView&&fitting&&Number.isFinite(center.x)'))
+ ids.three.click()
+ c.rx.expires.armed=0
+ run('tick();frame(lastRender+100)')
+ assert(!c.position&&!c.visual.aircraft.visible&&a.visual.aircraft.visible)
+ assert.match(c.button.textContent,/Lost/)
+ assert.equal(ids.alt.textContent,'—')
+ streams[1].enqueue(bytes('heartbeat','secondPosition'))
+ await settle()
+ assert.equal(ids.alt.textContent,'85.0')
+ await c.link.stop.onclick()
+ await second
+ assert.equal(run('fleet.size'),2)
+ assert.equal(ids.alt.textContent,'75.0')
+ assert.equal(ids.airTime.textContent,'00:00:02')
+ assert(!c.visual.track.parent&&!c.visual.aircraft.parent)
+ assert(a.visual.track.parent)
+ await ids.disconnect.onclick()
+ await first
+ assert(ids.fleet.hidden)
+ assert(run('!inputs.size&&!fleet.size&&!selected&&!origin&&!position&&!fitting'))
+ assert.equal(ids.alt.textContent,'—')
+ console.log('PASS combined systems, bridge ports, filtering, shared coordinates, selection, loss and disconnect')
+}
+hosted().then(multiple).catch(err=>{console.error(err);process.exitCode=1})

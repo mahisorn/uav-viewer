@@ -1,13 +1,10 @@
 // Read-only MAVLink 1/2 subset. No device writes or stream-rate requests.
 class MavlinkReceiver {
- constructor(source){
+ constructor(source,filter=null){
   this.source=source
   this.pending=new Uint8Array()
-  this.system=null
-  this.data={}
-  this.expires={}
-  this.events=[]
-  this.positionId=0
+  this.filter=filter
+  this.systems=new Map()
  }
  feed(chunk,now=performance.now()){
   const bytes=new Uint8Array(this.pending.length+chunk.length)
@@ -34,17 +31,39 @@ class MavlinkReceiver {
    if(crc!==bytes[crcAt]+256*bytes[crcAt+1]){i++;continue}
    partial=null
    const sys=bytes[i+(v2?5:3)],component=bytes[i+(v2?6:4)]
-   if(sys&&component===1&&(!this.system||this.system===sys)){
+   if(sys&&component===1&&(!this.filter||this.filter===sys)&&(id===0||this.systems.has(sys))){
     // MAVLink 2 omits trailing zero bytes, including parts of numeric fields.
     const payload=new Uint8Array(Math.max(54,size))
     payload.set(bytes.subarray(i+header,crcAt))
-    this.consume(id,sys,new DataView(payload.buffer),now)
+    const p=new DataView(payload.buffer)
+    if(id===0){
+     if(p.getUint8(5)===8||p.getUint8(4)===6||p.getUint8(8)!==3){i=end;continue}
+     if(!this.systems.has(sys))this.systems.set(sys,new MavlinkSystem())
+    }
+    this.systems.get(sys).consume(id,p,now)
    }
    i=end
   }
   this.pending=bytes.slice(partial??i)
  }
- consume(id,sys,p,now){
+ static crcExtra={0:50,1:124,24:24,30:39,33:104,74:20,147:154,245:130,253:83}
+ static copter=['STABILIZE','ACRO','ALT_HOLD','AUTO','GUIDED','LOITER','RTL','CIRCLE','POSITION','LAND',
+  'OF_LOITER','DRIFT',,'SPORT','FLIP','AUTOTUNE','POSHOLD','BRAKE','THROW','AVOID_ADSB','GUIDED_NOGPS',
+  'SMART_RTL','FLOWHOLD','FOLLOW','ZIGZAG','SYSTEMID','AUTOROTATE','AUTO_RTL']
+ static plane=['MANUAL','CIRCLE','STABILIZE','TRAINING','ACRO','FBWA','FBWB','CRUISE','AUTOTUNE',,
+  'AUTO','RTL','LOITER','TAKEOFF','AVOID_ADSB','GUIDED','INITIALISING','QSTABILIZE','QHOVER','QLOITER',
+  'QLAND','QRTL','QAUTOTUNE','QACRO','THERMAL','LOITERALTQLAND','AUTOLAND']
+}
+
+// Each autopilot on this byte stream owns its own heartbeat and field lifetimes.
+class MavlinkSystem {
+ constructor(){
+  this.data={}
+  this.expires={}
+  this.events=[]
+  this.positionId=0
+ }
+ consume(id,p,now){
   const byte=i=>p.getUint8(i),u16=i=>p.getUint16(i,true),i16=i=>p.getInt16(i,true)
   const i32=i=>p.getInt32(i,true),float=i=>p.getFloat32(i,true)
   const update=(values,ttl=3000)=>{
@@ -55,8 +74,6 @@ class MavlinkReceiver {
   }
   if(id===0){
    const vehicle=byte(4),autopilot=byte(5),mode=p.getUint32(0,true)
-   if(autopilot===8||vehicle===6||byte(8)!==3)return
-   this.system=sys
    const modes=[1,19,20,21,22,23,24,25].includes(vehicle)?MavlinkReceiver.plane:
     [2,3,4,13,14,15,29,35].includes(vehicle)?MavlinkReceiver.copter:[]
    const name=autopilot===3&&(byte(6)&1)?modes[mode]:null
@@ -91,6 +108,9 @@ class MavlinkReceiver {
     if(battery>=0)update({battery},5000)
     break
    }
+   case 245: // EXTENDED_SYS_STATE
+    update({landedState:byte(1)})
+    break
    case 253: { // STATUSTEXT
     const message=new TextDecoder().decode(new Uint8Array(p.buffer,1,50)).split('\0')[0]
     this.events.push([Math.max(Date.now(),(this.events.at(-1)?.[0]||0)+.01),byte(0),message])
@@ -106,13 +126,36 @@ class MavlinkReceiver {
     if(this.expires[key]>now&&(typeof value!=='number'||Number.isFinite(value)))data[key]=value
    }
   }
-  return {data,system:this.system,source:this.source,events:this.events}
+  return data
  }
- static crcExtra={0:50,1:124,24:24,30:39,33:104,74:20,147:154,253:83}
- static copter=['STABILIZE','ACRO','ALT_HOLD','AUTO','GUIDED','LOITER','RTL','CIRCLE','POSITION','LAND',
-  'OF_LOITER','DRIFT',,'SPORT','FLIP','AUTOTUNE','POSHOLD','BRAKE','THROW','AVOID_ADSB','GUIDED_NOGPS',
-  'SMART_RTL','FLOWHOLD','FOLLOW','ZIGZAG','SYSTEMID','AUTOROTATE','AUTO_RTL']
- static plane=['MANUAL','CIRCLE','STABILIZE','TRAINING','ACRO','FBWA','FBWB','CRUISE','AUTOTUNE',,
-  'AUTO','RTL','LOITER','TAKEOFF','AVOID_ADSB','GUIDED','INITIALISING','QSTABILIZE','QHOVER','QLOITER',
-  'QLAND','QRTL','QAUTOTUNE','QACRO','THERMAL','LOITERALTQLAND','AUTOLAND']
+}
+
+// Count observed flight time in this tab, independently of plot pause and focus.
+class FlightTimer {
+ elapsed=0
+ estimated=false
+ airborne=false
+ last=null
+ update(d,now=performance.now()){
+  const reported=d.landedState>=1&&d.landedState<=4
+  if(d.armed==null||(d.armed&&!reported&&d.alt==null)){
+   this.last=null
+   return null
+  }
+  // MAV_LANDED_STATE 1 is on ground. Include takeoff, flight and landing.
+  // With only relative altitude, separate the start and stop thresholds.
+  const flying=d.armed&&(reported?d.landedState!==1:
+   this.airborne?d.alt>1||d.speed>2||Math.abs(d.climb)>.5:d.alt>=2)
+  const gap=this.last==null||now-this.last>=3000
+  if(flying&&!this.airborne){
+   this.elapsed=0
+   this.estimated=gap||!reported
+  }else if(this.airborne){
+   if(!gap)this.elapsed+=now-this.last
+   if(gap||d.armed&&!reported)this.estimated=true
+  }
+  this.last=now
+  this.airborne=flying
+  return this.elapsed
+ }
 }

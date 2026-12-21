@@ -1,4 +1,5 @@
 const icons={
+ route:'M7 6a2.5 2.5 0 1 1-5 0 2.5 2.5 0 1 1 5 0M7 6h10a3 3 0 0 1 0 6H7a3 3 0 0 0 0 6h10m5 0a2.5 2.5 0 1 1-5 0 2.5 2.5 0 1 1 5 0',
  clock:'M22 12a10 10 0 1 1-20 0 10 10 0 1 1 20 0 M12 6v6l4 2',
  plug:'M6 8h12v4a6 6 0 0 1-12 0zM9 8V3m6 5V3m-3 15v4',
  box:'M12 2l10 5v10l-10 5-10-5V7zM2 7l10 5 10-5M12 12v10',
@@ -70,10 +71,17 @@ function horizon(d){
  c.lineWidth=6;c.strokeStyle='#1e2936';c.stroke();c.lineWidth=3;c.strokeStyle='#ffdd58';c.stroke()
  c.beginPath();c.arc(0,0,4,0,PI*2);c.fill();c.restore()
 }
+function durationText(ms){
+ if(ms==null)return '—'
+ const seconds=Math.floor(ms/1000)
+ return [Math.floor(seconds/3600),Math.floor(seconds/60)%60,seconds%60].map(n=>String(n).padStart(2,'0')).join(':')
+}
 function instruments(d){
  text('time',utc(Date.now()))
- text('vehicle',demo?'Quadcopter':packet?.system?'System '+packet.system:'MAVLink')
+ text('vehicle',demo?'Quadcopter':fleet.size>1?selected.label:packet?.system?'System '+packet.system:'MAVLink')
  text('mode',d.mode||'—')
+ text('airTime',durationText(d.airTime))
+ $('timeEstimate').hidden=demo||d.airTime==null||!(selected?.timer||flightTimer).estimated
  text('armed',d.armed==null?'Unknown':d.armed?'Armed':'Disarmed')
  $('armed').className='badge'+(d.armed?'':' off')
  text('gps',d.fix==null?'GPS —':(['No GPS','No fix','2D fix','3D fix','DGPS','RTK float','RTK fixed','Static','PPP'][d.fix]||'GPS')+' · '+(d.sats??'—')+' sats')
@@ -162,28 +170,32 @@ function simulated(t){
 let demo=false,packet=null,lastPacket=-Infinity,connected=false,started=0,origin=null,points=[],lastEvent=0
 let data={},position=null,chosen=false
 const serverMode=document.documentElement.hasAttribute('data-viewer-server')
-let receiver=null,inputReader=null,inputBusy=false
+let inputBusy=false,adding=false,flightTimer
+function storeSample(d,t,rows){
+ rows.push({...d,t})
+ while(rows.length&&t-rows[0].t>121000)rows.shift()
+}
 function sample(d,t){
- samples.push({...d,t})
- while(samples.length&&t-samples[0].t>121000)samples.shift()
- position=null
- if(d.lat==null)return
+ storeSample(d,t,samples)
+ position=locate(d,t,points)
+}
+function locate(d,t,trail){
+ if(d.lat==null)return null
  if(!origin){
   origin=d
   if(showMission&&topView&&!following){geography.reset();fitRoute()}
  }
- const x=d.x??(((d.lon-origin.lon+540)%360)-180)*111195*cos(origin.lat*rad)
- const z=d.z??(origin.lat-d.lat)*111195
- position={x,y:d.alt,z,t}
- if(!points.length||t-points.at(-1).t>=400){
-  points.push(position)
-  if(points.length>1500)points.shift()
- }
+ const {x,z}=demo?d:projection().project(d)
+ // Align aircraft with different home elevations to the first fix's home.
+ const y=selected&&Number.isFinite(d.msl)&&Number.isFinite(origin.msl)?d.msl-(origin.msl-origin.alt):d.alt
+ const point={x,y,z,t}
+ recordPoint(trail,point)
+ return point
 }
 // Clears only the drawn path in this tab. Plots, mission, results and passes are kept.
 $('clearTrack').onclick=()=>{
  if(run||points.length<2)return
- points=[];rebuild(points)
+ clearTrail(points);rebuild(points,selected?.visual)
  log('Flight path cleared',6)
 }
 // Shift only the drawn ground to the aircraft's reported height, e.g. after barometer drift.
@@ -197,9 +209,12 @@ $('setGround').onclick=()=>{if(position){setGround(position.y);groundControls()}
 $('resetGround').onclick=()=>{setGround(0);groundControls()}
 function switchSource(useDemo){
  if(run)finishPass("source changed")
+ if(overview)followAircraft(true)
+ flightTimer=new FlightTimer()
  demo=useDemo;started=Date.now();origin=null;points=[];samples=[];lastEvent=0;connected=false
  if(paused)$('pause').click()
  $('log').replaceChildren()
+ path=points
  setScene(demo)
  resetAccuracy(demo)
  if(demo){
@@ -211,33 +226,47 @@ function switchSource(useDemo){
 // GPS_RAW_INT and GLOBAL_POSITION_INT can update at different times during
 // EKF startup. Ignore the near-zero placeholder and recover if the estimator
 // relocates before the next sample. Keep real positions on either axis valid.
-function checkPosition(d){
+function checkPosition(d,craft){
+ const trail=craft?.points||points
  if(demo||d.lat==null)return
  if(!Number.isFinite(d.lat)||!Number.isFinite(d.lon)||Math.abs(d.lat)>90||Math.abs(d.lon)>180||
-    (Math.abs(d.lat)<.001&&Math.abs(d.lon)<.001)||(!origin&&d.fix!=null&&d.fix<3)){
+    (Math.abs(d.lat)<.001&&Math.abs(d.lon)<.001)||(!trail.length&&d.fix!=null&&d.fix<3)){
   delete d.lat;delete d.lon
   return
  }
- if(!origin||!points.length)return
- const last=points.at(-1)
- const x=(((d.lon-origin.lon+540)%360)-180)*111195*cos(origin.lat*rad)
- const z=(origin.lat-d.lat)*111195
+ if(!origin||!trail.length)return
+ const last=trail.at(-1)
+ const {x,z}=projection().project(d)
  if(Math.hypot(x-last.x,z-last.z)<10000)return
- if(run)finishPass('position reset')
- origin=null;points=[];position=null;samples=[]
- geography.reset()
- center.set(0,0,0)
- rebuild(points)
- log('Position discontinuity · Reset local map and track',4)
+ const active=!craft||craft===selected
+ const rows=craft?.samples||samples
+ if(active&&run)finishPass('position reset')
+ // An established track survives long telemetry outages. Keep the
+ // old segment and let recordPoint break the line at the new fix.
+ if(last.t-trail[0].t>=5000||Date.now()-last.t>2500){
+  if(active)log('Position jump · Starting a new track segment',4)
+  return
+ }
+ clearTrail(trail)
+ rows.length=0
+ if(fleet.size<2){
+  origin=null;geography.reset();center.set(0,0,0)
+ }
+ rebuild(trail,craft?.visual)
+ if(active)log('Position discontinuity · Reset aircraft track',4)
 }
 function tick(force=false){
- if(receiver){
-  packet=receiver.snapshot()
+ const now=Date.now()
+ if(inputs.size){
+  packet=updateFleet(now)
   lastPacket=performance.now()
  }
- const now=Date.now(),fresh=performance.now()-lastPacket<2000
+ const fresh=performance.now()-lastPacket<2000
  data=demo?simulated((now-started)/1000):fresh?{...packet.data}:{}
- checkPosition(data)
+ if(!inputs.size){
+  checkPosition(data)
+  data.airTime=demo?68000+now-started:flightTimer.update(data)
+ }
  data.heading??=data.yaw
  const ok=data.armed!=null
  if(!demo){
@@ -247,8 +276,15 @@ function tick(force=false){
  }
  text('status',demo?'Demo flight':ok?'Live MAVLink':packet?.system?'Link lost':'Waiting')
  $('status').className='badge '+(demo?'demo':ok?'':'off')
- text('notice',demo?'':!fresh?(serverMode?'Viewer server unavailable':'Disconnected · Open Connection'):packet.error?'Receiver error · '+packet.error:
-  !ok?'Waiting for heartbeat · '+packet.source:data.lat==null?'Waiting for position':!topView&&(data.roll==null||data.pitch==null||data.heading==null)?'Waiting for attitude':'')
+ let notice=''
+ if(!demo&&fleet.size<2){
+  if(!fresh)notice=serverMode?'Viewer server unavailable':'Disconnected · Open Connection'
+  else if(packet.error)notice='Receiver error · '+packet.error
+  else if(!ok)notice='Waiting for heartbeat · '+packet.source
+  else if(data.lat==null)notice='Waiting for position'
+  else if(!inputs.size&&!topView&&markerType==='model'&&(data.roll==null||data.pitch==null||data.heading==null))notice='Waiting for attitude'
+ }
+ text('notice',notice)
  // A parked aircraft below home usually means a stale home or barometer drift, not terrain.
  const below=!demo&&ok&&data.alt<-3&&(data.speed??0)<1
  $('altWarning').hidden=!below
@@ -256,8 +292,13 @@ function tick(force=false){
  groundControls()
  const n=points.at(-1)
  measure(data)
- sample(data,now)
- if(force||n!==points.at(-1))rebuild(points)
+ if(inputs.size)storeSample(data,now,samples)
+ else{
+  sample(data,now)
+  if(force||n!==points.at(-1))rebuild(points)
+ }
+ $('overview').disabled=drawing||(!points.length&&!fleet.size&&!showMission)
+ if(overview)fitFlight()
  instruments(data);plot()
  if($('settings').open)details()
 }
@@ -300,11 +341,19 @@ $('udpForm').onsubmit=async e=>{
 }
 function details(){
  if(!serverMode){
-  text('details',demo?'Viewing synthetic demo data.':receiver?receiver.source:'Disconnected.')
-  text('link',receiver?(connected?'System '+packet.system+' online':'Waiting for heartbeat'):'')
+  const count=inputs.size
+  text('details',demo?'Viewing synthetic demo data.':count?count+' connected source'+(count===1?'':'s'):'Disconnected.')
+  text('link',count?(selected?selected.label+(connected?' selected':' · Heartbeat lost'):'Waiting for heartbeat'):'')
+  for(const link of inputs.values()){
+   const ids=[...link.systems].map(([id,rx])=>id+(rx.expires.armed>performance.now()?'':' (lost)'))
+   link.info.textContent=link.source+'\n'+(ids.length?'SYS '+ids.join(', '):'Waiting for heartbeat'+(link.filter?' · SYS '+link.filter:''))
+   link.stop.disabled=inputBusy
+  }
   const kind=$('inputKind').value
-  $('inputOptions').hidden=!!receiver
+  $('inputOptions').hidden=!!count&&!adding
+  $('addInput').hidden=!count||adding
   $('inputKind').disabled=$('socketUrl').disabled=$('baud').disabled=inputBusy
+  $('bridgePort').disabled=$('systemFilter').disabled=inputBusy
   $('sitlHelp').hidden=kind!=='sitl'
   $('missionHelp').hidden=kind!=='mission'
   $('customHelp').hidden=kind!=='custom'
@@ -314,8 +363,8 @@ function details(){
   $('serialConnect').disabled=inputBusy||!navigator.serial
   $('socketConnect').hidden=kind==='bridge'||kind==='serial'
   $('socketConnect').disabled=$('bridgeConnect').disabled=$('disconnect').disabled=inputBusy
-  $('disconnect').hidden=!receiver
-  $('demo').hidden=demo||!!receiver
+  $('disconnect').hidden=count<2
+  $('demo').hidden=demo||!!count
   $('demo').disabled=inputBusy
   return
  }
@@ -363,28 +412,54 @@ function socketStream(address){
   socket.onclose=socket.onerror=()=>stop(Error('WebSocket closed. Check the source, address and browser permissions.'))
  })
 }
+function bridgeCommands(){
+ const port=$('bridgePort').value
+ const origin=location.origin==='https://mahisorn.github.io'?'':' '+location.origin
+ const args=origin+(port==='8765'?'':' --port '+port)
+ let udp=14551
+ while([...inputs.values()].some(link=>link.source.includes('udp:')&&link.source.endsWith(':'+udp)))udp++
+ const example='127.0.0.1:'+udp
+ text('udpExample',example)
+ text('bridgeCommands',validNumber(port)?['udp:'+example,'tcp:127.0.0.1:5762'].map(s=>'node bridge.js '+s+args).join('\n'):'Enter a port from 1 to 65535.')
+}
+function validNumber(value,max=65535){
+ return /^\d{1,5}$/.test(value)&&+value>=1&&+value<=max
+}
 async function connectInput(kind){
- if(inputBusy||receiver)return
- let port
+ if(inputBusy)return
+ const filter=$('systemFilter').value
+ const bridgePort=$('bridgePort').value
+ if($('systemFilter').validity.badInput||filter&&!validNumber(filter,255))return text('inputResult','Enter a system ID from 1 to 255 or leave it blank.')
+ if(kind==='bridge'&&!validNumber(bridgePort))return text('inputResult','Enter a bridge port from 1 to 65535.')
+ let key=kind,short=kind,port,link
+ if(kind==='bridge'){short=String(Number(bridgePort));key='bridge:'+short}
+ if(kind==='custom'){
+  try{
+   const url=new URL($('socketUrl').value.trim())
+   key=url.href
+   short=url.host
+  }catch{return text('inputResult','Enter a valid WebSocket URL.')}
+ }
+ if(inputs.has(key))return text('inputResult','This source is already connected.')
  inputBusy=true;details();text('inputResult','Connecting…')
  try{
   let source,stream
   if(kind==='serial'){
    const baud=Number($('baud').value)
-   const selected=await navigator.serial.requestPort()
-   await selected.open({baudRate:baud})
-   port=selected
+   const device=await navigator.serial.requestPort()
+   await device.open({baudRate:baud})
+   port=device
    source='Serial · '+baud+' baud'
    stream=port.readable
   }else if(kind==='bridge'){
    if(location.protocol==='file:')throw Error('Open the hosted viewer to connect a bridge.')
    const controller=new AbortController()
    const timer=setTimeout(()=>controller.abort(),30000)
-   const response=await fetch('http://127.0.0.1:8765/mavlink',{
+   const response=await fetch('http://127.0.0.1:'+short+'/mavlink',{
     credentials:'omit',redirect:'error',signal:controller.signal
    }).finally(()=>clearTimeout(timer))
-   if(!response.ok)throw Error('Bridge rejected connection')
-   source=response.headers.get('X-MAVLink-Source')||'Network bridge'
+   if(!response.ok||!response.body)throw Error('Bridge rejected connection')
+   source='Bridge '+short+' · '+(response.headers.get('X-MAVLink-Source')||'Network')
    stream=response.body
   }else{
    const mission=kind==='mission',custom=kind==='custom'
@@ -393,32 +468,46 @@ async function connectInput(kind){
    source=custom?'WebSocket · '+new URL(address).host:mission?'Mission Planner':'SITL / MAVProxy'
   }
   text('inputResult','')
-  inputReader=stream.getReader()
-  receiver=new MavlinkReceiver(source)
-  inputBusy=false
+  link=new MavlinkReceiver(source,Number(filter)||null)
+  link.key=key;link.short=short
+  if(kind==='custom'){
+   let n=1
+   while([...inputs.values()].some(input=>input.short===link.short))link.short=short+' #'+(++n)
+   link.source='WebSocket · '+link.short
+  }
+  link.reader=stream.getReader()
+  link.row=document.createElement('div')
+  link.info=document.createElement('span')
+  link.stop=document.createElement('button')
+  link.stop.textContent='Disconnect'
+  link.stop.onclick=()=>link.reader.cancel().catch(()=>{})
+  link.row.append(link.info,link.stop)
+  $('connections').append(link.row)
+  inputs.set(key,link)
+  inputBusy=adding=false
   $('settings').close()
-  switchSource(false)
+  if(inputs.size===1)switchSource(false)
+  $('systemFilter').value=''
   while(true){
-   const {value,done}=await inputReader.read()
+   const {value,done}=await link.reader.read()
    if(done)break
-   receiver.feed(value)
+   link.feed(value)
   }
  }catch(err){
   if(err.name==='NotFoundError')text('inputResult','')
   else{
-   const message=kind==='bridge'&&location.protocol!=='file:'?'Check that bridge.js is running and local access is allowed.':err.message
+   const message=kind==='bridge'&&location.protocol!=='file:'?'Check bridge '+short+' and local network access.':err.message
    text('inputResult',message)
-   if(receiver)log(message,3)
+   if(link)log(message,3)
   }
  }finally{
-  inputBusy=true
-  if(inputReader){
-   inputReader.releaseLock()
-   inputReader=null;receiver=null;lastPacket=-Infinity
-   tick()
-  }
+  // A different connection may be opening when this stream ends.
+  if(link?.reader){
+   link.reader.releaseLock()
+   removeInput(link)
+  }else inputBusy=false
   if(port)await port.close().catch(err=>text('inputResult',err.message))
-  inputBusy=false;details()
+  details()
  }
 }
 $('connect').onclick=()=>{portSession=null;portMessage('');details();$('settings').showModal()}
@@ -427,16 +516,20 @@ for(const id of ['demo','live'])$(id).onclick=()=>{chosen=true;switchSource(id==
 if(!serverMode){
  $('readWP').hidden=$('live').hidden=true
  $('browserTools').hidden=false
- const originArg=location.origin==='https://mahisorn.github.io'?'':' '+location.origin
- text('bridgeCommands',['udp:127.0.0.1:14551','tcp:127.0.0.1:5762'].map(s=>'node bridge.js '+s+originArg).join('\n'))
+ $('bridgePort').oninput=bridgeCommands
+ bridgeCommands()
+ $('addInput').onclick=()=>{
+  adding=true;text('inputResult','')
+  let port=Number($('bridgePort').value)
+  while(inputs.has('bridge:'+port))port=port===65535?8765:port+1
+  $('bridgePort').value=String(port)
+  bridgeCommands();details()
+ }
  $('inputKind').onchange=()=>{text('inputResult','');details()}
  $('socketConnect').onclick=()=>connectInput($('inputKind').value)
  $('bridgeConnect').onclick=()=>connectInput('bridge')
  $('serialConnect').onclick=()=>connectInput('serial')
- $('disconnect').onclick=()=>{
-  inputBusy=true;details()
-  return inputReader.cancel().catch(()=>{})
- }
+ $('disconnect').onclick=()=>Promise.all([...inputs.values()].map(link=>link.stop.onclick()))
  switchSource(true)
 }else{
  $('serverTools').hidden=false

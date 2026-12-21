@@ -1,10 +1,15 @@
 // Exercise the downloadable bridge using loopback sockets only.
-const {spawn}=require('node:child_process')
+const {spawn,spawnSync}=require('node:child_process')
+const http=require('node:http')
 const {once}=require('node:events')
 const assert=require('node:assert/strict')
 const net=require('node:net'),dgram=require('node:dgram')
-const host='127.0.0.1',url='http://127.0.0.1:8765/mavlink',origin='https://mahisorn.github.io'
+const host='127.0.0.1',origin='https://mahisorn.github.io'
 async function check(udp){
+ const reservation=net.createServer().listen(0,host)
+ await once(reservation,'listening')
+ const port=reservation.address().port
+ const url='http://'+host+':'+port+'/mavlink'
  const socket=udp?dgram.createSocket('udp4'):net.createServer()
  if(udp)socket.bind(0,host)
  else socket.listen(0,host)
@@ -15,10 +20,17 @@ async function check(udp){
   socket.close()
   await once(socket,'close')
  }
- const bridge=spawn(process.execPath,['static/bridge.js',source],{stdio:['ignore','pipe','inherit']})
+ reservation.close()
+ await once(reservation,'close')
+ const args=['static/bridge.js',source]
+ if(!udp)args.push(origin)
+ const bridge=spawn(process.execPath,[...args,'--port',String(port)],{stdio:['ignore','pipe','inherit']})
  const sender=udp?dgram.createSocket('udp4'):null
  try{
   await Promise.race([once(bridge.stdout,'data'),once(bridge,'exit').then(()=>{throw Error('Bridge exited')})])
+  const [wrongHost]=await once(http.get(url,{headers:{origin,host:'localhost:'+port}}),'response')
+  assert.equal(wrongHost.statusCode,403)
+  wrongHost.resume()
   const denied=await fetch(url,{headers:{origin:'https://example.com'}})
   assert.equal(denied.status,403)
   const response=await fetch(url,{headers:{origin},signal:AbortSignal.timeout(5000)})
@@ -42,4 +54,9 @@ async function check(udp){
   else socket.close()
  }
 }
-check(true).then(()=>check(false)).catch(e=>{console.error(e);process.exitCode=1})
+for(const invalid of ['0','65536','a','1.5']){
+ const result=spawnSync(process.execPath,['static/bridge.js','--port',invalid],{timeout:2000})
+ assert.equal(result.status,1)
+ assert.match(result.stderr.toString(),/Usage/)
+}
+Promise.all([check(true),check(false)]).catch(e=>{console.error(e);process.exitCode=1})

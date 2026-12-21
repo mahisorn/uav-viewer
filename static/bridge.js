@@ -1,10 +1,14 @@
 // Run with Node.js on the viewer computer. Never write to the MAVLink source.
 const http=require('node:http'),net=require('node:net'),dgram=require('node:dgram')
-const source=process.argv[2]||'udp:127.0.0.1:14551'
-const origin=process.argv[3]||'https://mahisorn.github.io'
+const {positionals,values}=require('node:util').parseArgs({
+ allowPositionals:true,options:{port:{type:'string',default:'8765'}}
+})
+const [source='udp:127.0.0.1:14551',origin='https://mahisorn.github.io']=positionals
+const listenPort=Number(values.port),address='127.0.0.1:'+listenPort
 const match=/^(udp|tcp):([^:\s]+):(\d{1,5})$/.exec(source)
-if(!match||+match[3]<1||+match[3]>65535||!/^https?:\/\//.test(origin)||new URL(origin).origin!==origin){
- console.error('Usage: node bridge.js [udp:127.0.0.1:14551|tcp:127.0.0.1:5762] [viewer-origin]')
+if(positionals.length>2||!/^\d{1,5}$/.test(values.port)||listenPort<1||listenPort>65535||
+   !match||+match[3]<1||+match[3]>65535||!/^https?:\/\//.test(origin)||new URL(origin).origin!==origin){
+ console.error('Usage: node bridge.js [udp:127.0.0.1:14551|tcp:127.0.0.1:5762] [viewer-origin] [--port 8765]')
  process.exit(1)
 }
 const [,protocol,host,port]=match
@@ -14,7 +18,7 @@ function forward(bytes){
  for(const res of clients)if(!res.write(bytes))res.destroy()
 }
 const server=http.createServer((req,res)=>{
- if(req.headers.host!=='127.0.0.1:8765'||req.headers.origin!==origin||req.url!=='/mavlink'){
+ if(req.headers.host!==address||req.headers.origin!==origin||req.url!=='/mavlink'){
   res.writeHead(403).end()
   return
  }
@@ -36,7 +40,7 @@ const server=http.createServer((req,res)=>{
  res.on('close',()=>clients.delete(res))
 })
 function ready(){
- server.listen(8765,'127.0.0.1',()=>console.log('Reading '+source+' for '+origin+' on http://127.0.0.1:8765'))
+ server.listen(listenPort,'127.0.0.1',()=>console.log('Reading '+source+' for '+origin+' on http://'+address))
 }
 if(protocol==='udp'){
  const socket=dgram.createSocket('udp4')

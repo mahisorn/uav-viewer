@@ -40,6 +40,8 @@ const {chromium}=require('../.test-sitl/ui/node_modules/playwright-core'), asser
  await page.click('#three');await caption('3D terrain')
  await page.selectOption('#layer','offline')
  await page.waitForFunction(()=>grid.visible)
+ // Start cold so the preceding layer switches cannot mask the simulated outage.
+ await page.evaluate(()=>geography.reset())
  await page.route('https://server.arcgisonline.com/**',r=>r.fulfill({status:503}))
  await page.selectOption('#layer','satellite')
  await caption('unavailable')

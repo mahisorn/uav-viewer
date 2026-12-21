@@ -46,6 +46,10 @@ section,dialog{border:1px solid var(--line);border-radius:13px;background:var(--
 #altWarning{position:absolute;left:50%;bottom:62px;transform:translateX(-50%);max-width:calc(100% - 36px);padding:7px 12px;color:#ffc982;font-size:13px;font-weight:550;text-align:center;pointer-events:none}
 .identity,.health{gap:9px;padding:0 18px;height:46px;font-size:13px}
 .identity i{color:#b6c7da}
+.airtime{display:flex;align-items:center;gap:8px;padding:0 18px 12px;font-size:13px;color:#cad6e3}
+.airtime i,#airTime{color:var(--mint)}
+#airTime{font:600 16px var(--mono);letter-spacing:.4px}
+#timeEstimate{color:#ffcb83;font-size:11px}
 #mode{color:#7ebaff;font:bold 12px var(--mono);letter-spacing:.6px}
 .instrument{flex:1;min-height:106px;margin:0 17px;border-radius:8px;overflow:hidden}
 #angles,#metrics{display:grid;text-align:center;grid-template-columns:repeat(3,1fr)}
@@ -121,7 +125,7 @@ textarea{resize:vertical;width:100%;height:150px;padding:10px;background:#0c151f
 }
 
 #symbol{pointer-events:none}
-#displayOptions{position:absolute;right:75px;top:125px;width:204px;padding:12px;z-index:4;font-size:13px}
+#displayOptions{position:absolute;right:75px;top:70px;width:224px;max-height:calc(100% - 95px);overflow:auto;padding:12px;z-index:4;font-size:13px}
 #displayOptions label{display:flex;align-items:center;justify-content:space-between;margin-bottom:10px}
 #displayOptions input{width:100%;accent-color:var(--mint);margin:0 0 8px}
 #displayOptions small{font-size:11px;display:block}
@@ -150,7 +154,7 @@ textarea{resize:vertical;width:100%;height:150px;padding:10px;background:#0c151f
 #udpForm{border-block:1px solid var(--line);padding:14px 0;font-size:13px}
 #udpForm label{font-weight:600;color:var(--text)}
 .portRow{display:flex;gap:10px;margin-top:7px}
-#udpPort{min-width:0;flex:1;border:1px solid #405066;border-radius:6px;padding:6px 10px;background:#101924;color:var(--text);font:15px var(--mono)}
+#udpPort,.filter input{min-width:0;flex:1;border:1px solid #405066;border-radius:6px;padding:6px 10px;background:#101924;color:var(--text);font:15px var(--mono)}
 #applyPort,#serialConnect,#bridgeConnect,#socketConnect{background:var(--mint);color:#092d25;font-weight:600}
 #baud{flex:1;height:34px}
 #browserTools a{color:var(--mint)}
@@ -167,3 +171,28 @@ textarea{resize:vertical;width:100%;height:150px;padding:10px;background:#0c151f
 #udpForm p{margin:10px 0 6px}
 
 #missionItems{margin:10px 0}#missionItems summary{cursor:pointer}#missionItems td{overflow-wrap:anywhere}
+
+.filter,#connections>div{display:flex;align-items:center;justify-content:space-between;gap:8px;margin:8px 0}
+.filter input{flex:none;width:96px}
+#connections span{white-space:pre-line;overflow-wrap:anywhere;font:12px/1.6 var(--mono)}
+#connections button{font-size:12px}
+#addInput{margin:12px 0}
+#fleet,#aircraftList{display:flex;align-items:center;gap:4px}
+#fleet{position:absolute;top:72px;left:18px;max-width:calc(100% - 100px);padding:4px;z-index:1}
+#aircraftList{overflow-x:auto}
+#fleet button{background:transparent;height:30px;font-size:12px;white-space:nowrap;padding:0 9px;border-color:transparent}
+#aircraftList button:before{content:"";width:8px;height:8px;background:var(--color);border-radius:50%}
+#aircraftList button.active{border-color:var(--color);background:#273647}
+#aircraftList button.lost{color:#ffaaa0}
+#fleet #fitAll{border-left-color:#405066;border-radius:0 5px 5px 0;color:var(--mint)}
+#fitAll.active{background:#21483f}
+#fleet:not([hidden])~#accuracyHud{top:122px}
+@media(max-width:800px){#fleet{left:12px;top:64px;max-width:calc(100% - 76px)}}
+
+#displayOptions .mapOption{border-top:1px solid var(--line);margin-top:12px;padding-top:12px}
+#displayOptions select{width:108px}
+#tileStats,#tileInfo{line-height:1.5}
+#openTiles{width:100%;font-size:12px;height:29px;margin:8px 0 5px}
+#tileInfo{overflow-wrap:anywhere}
+@media(max-width:965px){#overview span{display:none}}
+@media(max-width:540px){.views{left:8px}.views button{padding:0 6px}.views button:not(#overview) i{display:none}#layer{margin-left:2px}}

@@ -8,7 +8,58 @@ const geography=(()=>{
  const tileY=(lat,n)=>(1-Math.asinh(Math.tan(lat*rad))/PI)*n/2
  const latitude=(y,n)=>Math.atan(Math.sinh(PI*(1-2*y/n)))/rad
  const demZ=13,minSatelliteFallback=13
- let datum=null, stamp=0, pending=false, failed=false, missing=false
+ let datum=null,stamp=0,pending=false,failed=false,missing=false
+ const active=new Set()
+ let ready=0,slowUntil=0,lowDetail=false,builds=0
+ let localFiles=new Map(),localDem=false
+ const fromDisk=()=>layer.value==='local'
+ $('localTools').hidden=!('webkitdirectory' in $('tileFiles'))
+ $('openTiles').onclick=()=>$('tileFiles').click()
+ $('tileFiles').onchange=()=>{
+  const files=new Map()
+  let images=0
+  for(const file of $('tileFiles').files){
+   const name=file.webkitRelativePath.split('/').slice(1).join('/')
+   const match=/^(?:(terrarium|imagery)\/)?(\d{1,2})\/(\d+)\/(\d+)\.(?:png|jpe?g|webp)$/i.exec(name)
+   if(!match)continue
+   const [,folder,z,x,y]=match,dem=folder?.toLowerCase()==='terrarium'
+   if(+z>19||+x>=2**z||+y>=2**z)continue
+   const key=[dem?'dem':'local',+z,+x,+y].join('/')
+   if(files.has(key))continue
+   files.set(key,file)
+   if(!dem)images++
+  }
+  $('tileFiles').value=''
+  if(!images){
+   $('tileInfo').textContent='No XYZ images found. Choose a folder containing z/x/y.png or z/x/y.jpg.'
+   return
+  }
+  localFiles=files
+  localDem=files.size>images
+  $('tileInfo').textContent=images+' local images · '+(localDem?'Terrarium elevation':'Flat ground')
+  $('localLayer').hidden=false
+  layer.value='local'
+  reset()
+  layer.onchange()
+ }
+ function limit(){return Number($('tileLimit').value)||128}
+ for(const id of ['mapDetail','tileLimit']){
+  const input=$(id)
+  try{
+   const saved=localStorage.getItem('vector.'+id)
+   if(saved&&[...input.options].some(o=>o.value===saved))input.value=saved
+  }catch{}
+  input.onchange=()=>{
+   try{localStorage.setItem('vector.'+id,input.value)}catch{}
+   trim()
+  }
+ }
+ function stats(){
+  const detail=lowDetail?'Data saver':'Full detail'
+  const status=layer.value==='offline'?'Offline':(fromDisk()?'Local':detail)+' · '+active.size+' loading'
+  const label=status+' · '+ready+' cached'
+  if($('tileStats').textContent!==label)$('tileStats').textContent=label
+ }
  const urls={
   // Ask for a missing tile error instead of Esri's grey placeholder JPEG.
   satellite:(z,x,y)=>'https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/'+z+'/'+y+'/'+x+'?blankTile=false',
@@ -26,14 +77,30 @@ const geography=(()=>{
  }
  function discard(tile){
   removeMesh(tile)
-  tile.image.onload=tile.image.onerror=null
+  if(tile.ready)ready--
+  if(tile.blob){URL.revokeObjectURL(tile.blob);tile.blob=null}
+  if(tile.image){
+   tile.image.onload=tile.image.onerror=null
+   if(active.delete(tile)){
+    tile.image.removeAttribute?.('src')
+   }
+  }
  }
  function reset(){
-  cache.forEach(discard);cache.clear();datum=null
+  cache.forEach(discard);cache.clear();datum=null;stats()
   $('credits').hidden=true
  }
+ let wasLocal=false
  layer.onchange=()=>{
-  reset()
+  if(wasLocal!==fromDisk())reset()
+  wasLocal=fromDisk()
+  // Reuse completed images across layer changes in the same world frame.
+  for(const [key,item] of cache){
+   if(!item.ready){discard(item);cache.delete(key)}
+   else if(layer.value!=='satellite')removeMesh(item)
+  }
+  $('credits').hidden=true
+  stats()
   if(layer.value==='street')view(true)
   else view(topView)
   if(!topView&&layer.value==='satellite')tilt=.61
@@ -48,26 +115,45 @@ const geography=(()=>{
    discard(item);cache.delete(key);item=null
   }
   if(!item){
-   const image=new Image()
-   item={image,ready:false}
+   item={ready:false}
    cache.set(key,item)
-   image.crossOrigin='anonymous'
-   image.onerror=()=>{item.retry=Date.now()+30000}
+  }
+  // Deferred entries are reconsidered only while still in view. This keeps
+  // a rapid pan from queuing hundreds of obsolete requests.
+  if(!item.image&&!item.retry&&active.size<(lowDetail?4:8)){
+   const file=fromDisk()?localFiles.get([type,z,wrap(x,n),y].join('/')):null
+   if(fromDisk()&&!file){
+    item.retry=Infinity;item.stamp=stamp
+    return item
+   }
+   const image=item.image=new Image(),started=performance.now()
+   item.started=started
+   active.add(item)
+   function complete(){
+    if(item.blob){URL.revokeObjectURL(item.blob);item.blob=null}
+    image.onload=image.onerror=null
+    active.delete(item)
+    if(performance.now()-started>1500)slowUntil=performance.now()+30000
+   }
+   if(!file)image.crossOrigin='anonymous'
+   image.onerror=()=>{complete();item.retry=Date.now()+30000}
    image.onload=()=>{
+    complete()
     if(type==='dem'){
      const canvas=document.createElement('canvas')
      canvas.width=canvas.height=256
      const c=canvas.getContext('2d')
-     c.drawImage(image,0,0)
+     c.drawImage(image,0,0,256,256)
      const raw=c.getImageData(0,0,256,256).data
      const heights=new Float32Array(65536)
      for(let i=0;i<heights.length;i++)
       heights[i]=raw[4*i]*256+raw[4*i+1]+raw[4*i+2]/256-32768
      item.heights=heights
     }
-    item.ready=true
+    item.ready=true;ready++
    }
-   image.src=urls[type](z,wrap(x,n),y)
+   if(file)item.blob=URL.createObjectURL(file)
+   image.src=item.blob||urls[type](z,wrap(x,n),y)
   }
   item.stamp=stamp
   return item
@@ -87,10 +173,11 @@ const geography=(()=>{
   // Optional 3D detail already has a base mesh underneath it.
   if(refinement)return null
   let loading=!item.retry
-  if(type==='satellite'){
+  if(type==='satellite'||type==='local'){
    // Keep cached imagery while zooming. Only request coarser levels after
    // a miss, stopping at the regional overview to bound retries on outages.
-   for(let level=z-1;level>=minSatelliteFallback;level--){
+   const floor=type==='local'?0:z>=minSatelliteFallback?minSatelliteFallback:Math.max(1,z-2)
+   for(let level=z-1;level>=floor;level--){
     const factor=2**(z-level)
     const parent=requestTile(type,level,Math.floor(x/factor),Math.floor(y/factor),loading)
     if(!parent)continue
@@ -109,7 +196,10 @@ const geography=(()=>{
   stamp++;pending=failed=missing=false
   const online=layer.value==='satellite'||layer.value==='street'
   $('credits').hidden=!online
-  if(!online)return null
+  if(!online&&!fromDisk())return null
+  const detail=$('mapDetail').value
+  lowDetail=!fromDisk()&&(detail==='low'||(detail!=='high'&&(navigator.connection?.saveData||performance.now()<slowUntil)))
+  builds=0
   $('imagery').hidden=layer.value==='street'
   $('streets').hidden=layer.value!=='street'
   $('elevation').hidden=topView
@@ -119,37 +209,57 @@ const geography=(()=>{
    return null
   }
   const {ref,scale}=proj
-  const lat=ref.lat-center.z/111195,lon=ref.lon+center.x/scale
+  const lat=proj.latitude(center.z),lon=ref.lon+center.x/scale
   if(Math.abs(lat)>85 || Math.abs(ref.lat)>85){
    $('caption').textContent='Outside map coverage'
    return null
   }
   const X=(x,n)=>(x*360/n-180-ref.lon)*scale
-  const Z=(y,n)=>(ref.lat-latitude(y,n))*111195
-  return {ref,lat,lon,scale,X,Z}
+  const Z=(y,n)=>proj.south(latitude(y,n))
+  return {ref,lat,lon,scale,X,Z,latitude:proj.latitude}
  }
  function end(label){
   const state=failed?'Tiles unavailable':pending?'Loading tiles…':missing?'Elevation unavailable':label
   if($('caption').textContent!==state)$('caption').textContent=state
-  if(cache.size>128){
+  trim()
+ }
+ function trim(){
+  // Do not let a stalled server monopolize all request slots.
+  const now=performance.now()
+  for(const tile of active){
+   const elapsed=now-tile.started
+   if(elapsed>1500)slowUntil=now+30000
+   if(elapsed>15000||tile.stamp<stamp-2){
+    discard(tile)
+    tile.image=null
+    if(elapsed>15000)tile.retry=Date.now()+30000
+   }
+  }
+  const budget=limit()
+  if(cache.size>budget){
    const old=[...cache.entries()].filter(([,tile])=>tile.stamp<stamp).sort((a,b)=>a[1].stamp-b[1].stamp)
    for(const [key,tile] of old){
-    if(cache.size<=100)break
+    if(cache.size<=Math.floor(budget*.8))break
     discard(tile);cache.delete(key)
    }
   }
+  stats()
  }
  function flat(c,w,h,k,X,Y){
   const geo=begin()
   if(!geo)return false
-  const z=Math.min(19,Math.max(1,Math.round(Math.log2(geo.scale*360*k/256))))
+  const native=Math.round(Math.log2(geo.scale*360*k/256))
+  const z=Math.max(1,Math.min(19,native)-(lowDetail?1:0))
   const n=2**z
   const xmin=Math.floor(tileX(geo.lon-w/(2*k*geo.scale),n))
   const xmax=Math.floor(tileX(geo.lon+w/(2*k*geo.scale),n))
-  const ymin=Math.floor(tileY(geo.lat+h/(2*k*111195),n))
-  const ymax=Math.floor(tileY(geo.lat-h/(2*k*111195),n))
+  const ymin=Math.floor(tileY(Math.min(85.05112878,geo.latitude(center.z-h/(2*k))),n))
+  const ymax=Math.floor(tileY(Math.max(-85.05112878,geo.latitude(center.z+h/(2*k))),n))
+  const cx=(xmin+xmax)/2,cy=(ymin+ymax)/2,tiles=[]
+  for(let x=xmin;x<=xmax;x++)for(let y=ymin;y<=ymax;y++)tiles.push({x,y,r:(x-cx)**2+(y-cy)**2})
+  tiles.sort((a,b)=>a.r-b.r)
   let drawn=false
-  for(let x=xmin;x<=xmax;x++)for(let y=ymin;y<=ymax;y++){
+  for(const {x,y} of tiles){
    const tile=fetchTile(layer.value,z,x,y)
    if(!tile)continue
    const left=X(geo.X(x,n)),top=Y(geo.Z(y,n))
@@ -158,7 +268,7 @@ const geography=(()=>{
     left,top,X(geo.X(x+1,n))-left+.6,Y(geo.Z(y+1,n))-top+.6)
    drawn=true
   }
-  end('North up · '+(layer.value==='street'?'Streets':'Satellite'))
+  end('North up · '+(fromDisk()?'Local tiles':layer.value==='street'?'Streets':'Satellite'))
   return drawn
  }
  // Interpolate at pixel centres in a continuous DEM across tile boundaries.
@@ -175,13 +285,15 @@ const geography=(()=>{
   }
  }
  function build(tile,geo,x,y,z,demLevel,sampleHeight){
-  const n=2**z, ratio=2**(demLevel-z),steps=Math.min(64,Math.max(8,Math.round(256*ratio)))
+  if(builds>=(lowDetail?2:6)){pending=true;return}
+  const n=2**z,ratio=2**(demLevel-z),steps=Math.min(lowDetail?24:64,Math.max(8,Math.round(256*ratio)))
   const elevations=[]
   for(let j=0;j<=steps;j++)for(let i=0;i<=steps;i++){
    const value=sampleHeight((x+i/steps)*ratio,(y+j/steps)*ratio)
    if(!Number.isFinite(value)){missing=true;return}
    elevations.push(value-datum)
   }
+  builds++
   const geometry=new T.PlaneGeometry(1,1,steps,steps)
   const pos=geometry.attributes.position
   for(let i=0;i<pos.count;i++){
@@ -205,11 +317,14 @@ const geography=(()=>{
   surface.visible=false
   if(geo){
    for(const mesh of surface.children)mesh.visible=false
-   const z=Math.min(18,Math.max(3,Math.floor(Math.log2(geo.scale*360/(range*1.25)))))
+   const z=Math.max(3,Math.min(18,Math.floor(Math.log2(geo.scale*360/(range*1.25))))-(lowDetail?1:0))
    const n=2**z, cx=tileX(geo.lon,n),cy=tileY(geo.lat,n)
-   const demLevel=Math.min(z,demZ), sampleHeight=sampler(demLevel)
+   const flatGround=fromDisk()&&!localDem
+   const imagery=fromDisk()?'local':'satellite'
+   const demLevel=Math.min(z,demZ),sampleHeight=flatGround?()=>0:sampler(demLevel)
    // For a ground start, anchor the DEM surface to zero at the initial fix.
    // For a mid-air connection use MAVLink's inferred home MSL altitude.
+   if(flatGround)datum=0
    if(datum==null){
     if(!demoScene && Math.abs(geo.ref.alt)>3 && Number.isFinite(geo.ref.msl)){
      datum=geo.ref.msl-geo.ref.alt
@@ -231,10 +346,10 @@ const geography=(()=>{
    for(const {x,y,radius} of tiles){
     // Refine the ground near the aircraft. Keep the parent mesh visible until
     // all four child textures and elevations are ready.
-    if(z<19 && radius<geo.scale*360/n*1.25){
+    if(!lowDetail && z<19 && radius<geo.scale*360/n*1.25){
      const children=[]
      for(let j=0;j<2;j++)for(let i=0;i<2;i++){
-      const child=fetchTile('satellite',z+1,x*2+i,y*2+j,true)
+      const child=fetchTile(imagery,z+1,x*2+i,y*2+j,true)
       if(!child||datum==null)continue
       if(!child.mesh)build(child,geo,x*2+i,y*2+j,z+1,demLevel,sampleHeight)
       if(child.mesh)children.push(child.mesh)
@@ -245,12 +360,12 @@ const geography=(()=>{
       continue
      }
     }
-    const tile=fetchTile('satellite',z,x,y)
+    const tile=fetchTile(imagery,z,x,y)
     if(!tile||datum==null)continue
     if(!tile.mesh)build(tile,geo,x,y,z,demLevel,sampleHeight)
     if(tile.mesh){tile.mesh.visible=true;surface.visible=true}
    }
-   end('3D terrain · '+(demoScene?'Demo':'Relative altitude'))
+   end(fromDisk()?'Local tiles · '+(flatGround?'Flat ground':'3D terrain'):'3D terrain · '+(demoScene?'Demo':'Relative altitude'))
   }
   grid.visible=!demoScene&&!surface.visible
   terrain.visible=demoScene&&!surface.visible&&!geo
@@ -259,9 +374,7 @@ const geography=(()=>{
   scene.fog.color.copy(scene.background)
   if(surface.visible){
    scene.fog.density=.39/range
-   // Keep the symbolic aircraft readable when parked.
-   if(marker&&Math.abs(marker.y-groundY)<3)aircraft.position.y+=(1-Math.abs(marker.y-groundY)/3)*range*.032*markerScale
   }
  }
- return {reset,flat,relief,surface}
+ return {reset,flat,relief,surface,get cached(){return cache.size},get loading(){return active.size}}
 })()

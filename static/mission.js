@@ -34,7 +34,17 @@ $('displayBtn').onclick=()=>{
 }
 function drawSymbol(){
  const [c,w,h]=canvasContext($('symbol'))
- if(!marker||markerType==='model')return
+ if(!fleet.size){
+  if(marker&&markerType!=='model')drawMarker(c,w,h,marker,data,'#32ffd3',true)
+  return
+ }
+ for(const v of fleet.values()){
+  if(!v.position)continue
+  const symbol=topView||!v.visual.aircraft.visible
+  drawMarker(c,w,h,v.position,v.data,v.color,symbol,fleet.size>1?v.label:null,v===selected)
+ }
+}
+function drawMarker(c,w,h,marker,data,color,symbol,label,active){
  const angle=data.heading??data.yaw
  const screen=(x,z)=>{
   if(topView)return [w/2+(x-center.x)*h/(3*distance),h/2+(z-center.z)*h/(3*distance)]
@@ -44,6 +54,19 @@ function drawSymbol(){
  }
  const a=screen(marker.x,marker.z)
  if(!a)return
+ if(label){
+  c.save()
+  c.font='bold 12px monospace'
+  const width=c.measureText(label).width+14
+  const gap=symbol?24:Math.max(26,h*.095*modelScale())
+  const x=a[0]-width/2,above=a[1]-gap-21
+  const y=above<118?a[1]+gap:above
+  c.fillStyle='#091320ed';c.fillRect(x,y,width,21)
+  if(active){c.strokeStyle=color;c.strokeRect(x,y,width,21)}
+  c.fillStyle=color;c.fillText(label,x+7,y+15)
+  c.restore()
+ }
+ if(!symbol)return
  const b=angle==null?null:screen(marker.x+sin(angle*rad),marker.z-cos(angle*rad))
  c.save();c.translate(...a);c.scale(markerScale,markerScale)
  c.beginPath()
@@ -52,7 +75,7 @@ function drawSymbol(){
   c.rotate(Math.atan2(b[0]-a[0],a[1]-b[1]))
   c.moveTo(0,-14);c.lineTo(10,11);c.lineTo(0,7);c.lineTo(-10,11);c.closePath()
  }
- c.fillStyle='#32ffd3';c.fill();c.lineJoin='round'
+ c.fillStyle=color;c.fill();c.lineJoin='round'
  c.strokeStyle='#0a1924';c.lineWidth=4;c.stroke()
  c.strokeStyle='#fff';c.lineWidth=1.4;c.stroke();c.restore()
 }

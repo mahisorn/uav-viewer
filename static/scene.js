@@ -37,6 +37,7 @@ function setGround(y){
   groundY=y
   grid.position.y=terrain.position.y=geography.surface.position.y=y
   rebuild(path)
+  for(const v of fleet.values())rebuild(v.points,v.visual)
 }
 let fogOn=true
 function contoured(material){
@@ -157,44 +158,97 @@ function setScene(demo){
   following=true; $('follow').classList.add('active')
   view(!renderer)
 }
-function rebuild(points){
-  path=points
+const mainVisual={aircraft,rotors,track,trailMat,curtainMat}
+function createVisual(color){
+ const model=aircraft.clone(),line=trailMat.clone(),curtain=curtainMat.clone()
+ line.color.set(color);curtain.color.set(color)
+ const group=new T.Group()
+ scene.add(model,group)
+ return {aircraft:model,rotors:rotors.map(r=>model.children[0].children[quad.children.indexOf(r)]),
+  track:group,trailMat:line,curtainMat:curtain}
+}
+function disposeVisual(visual){
+ scene.remove(visual.aircraft,visual.track)
+ for(const mesh of visual.track.children)mesh.geometry.dispose()
+ visual.trailMat.dispose();visual.curtainMat.dispose()
+}
+// Reuse the two GPU buffers as the recent window moves. While looking
+// at the map only mark the curtain dirty, then rebuild once on return.
+function rebuild(points,visual=mainVisual){
+ const {track,trailMat,curtainMat}=visual
+ if(visual===mainVisual)path=points
+ visual.dirty=topView
+ if(!renderer||points.length<2){
   for(const child of [...track.children]){track.remove(child);child.geometry.dispose()}
-  if(!renderer || points.length<2)return
-  const curtain=[],line=[]
-  for(let i=1;i<points.length;i++){
-    const a=points[i-1],b=points[i]
-    if(b.t-a.t>2500)continue
-    const dx=b.x-a.x,dz=b.z-a.z,k=.78/(Math.hypot(dx,dz)||1)
-    const v=(p,s)=>[p.x+s*dz*k,p.y,p.z-s*dx*k]
-    const base=p=>[p.x,demoScene&&$('layer').value==='offline'?Math.max(0,height(p.x,p.z)):groundY,p.z]
-    curtain.push(...v(a,0),...base(a),...base(b),...base(b),...v(b,0),...v(a,0))
-    for(const axis of [0,1]){
-      const edge=(p,s)=>axis?[p.x,p.y+s*.7,p.z]:v(p,s)
-      line.push(...edge(a,1),...edge(a,-1),...edge(b,-1),...edge(b,-1),...edge(b,1),...edge(a,1))
-    }
+  return
+ }
+ if(topView)return
+ if(!track.children.length){
+  for(const [vertices,material] of [[12,trailMat],[6,curtainMat]]){
+   const geometry=new T.BufferGeometry()
+   const attr=new T.BufferAttribute(new Float32Array(recentLimit*vertices*3),3)
+   geometry.setAttribute('position',attr.setUsage(T.DynamicDrawUsage))
+   const mesh=new T.Mesh(geometry,material)
+   mesh.frustumCulled=false
+   track.add(mesh)
   }
-  for(const [arr,mat] of [[line,trailMat],[curtain,curtainMat]]){
-    const g=new T.BufferGeometry()
-    g.setAttribute('position',new T.Float32BufferAttribute(arr,3))
-    track.add(new T.Mesh(g,mat))
+ }
+ const [line,curtain]=track.children.map(mesh=>mesh.geometry.attributes.position)
+ let count=0
+ const base=p=>demoScene&&$('layer').value==='offline'?Math.max(0,height(p.x,p.z)):groundY
+ for(let i=1;i<points.length;i++){
+  const a=points[i-1],b=points[i]
+  if(b.gap)continue
+  const dx=b.x-a.x,dz=b.z-a.z,k=.78/(Math.hypot(dx,dz)||1)
+  const x=dz*k,z=-dx*k
+  let j=count*6
+  curtain.setXYZ(j++,a.x,a.y,a.z)
+  curtain.setXYZ(j++,a.x,base(a),a.z)
+  curtain.setXYZ(j++,b.x,base(b),b.z)
+  curtain.setXYZ(j++,b.x,base(b),b.z)
+  curtain.setXYZ(j++,b.x,b.y,b.z)
+  curtain.setXYZ(j,a.x,a.y,a.z)
+  j=count*12
+  for(let axis=0;axis<2;axis++){
+   const u=axis?0:x,v=axis?.7:0,w=axis?0:z
+   line.setXYZ(j++,a.x+u,a.y+v,a.z+w)
+   line.setXYZ(j++,a.x-u,a.y-v,a.z-w)
+   line.setXYZ(j++,b.x-u,b.y-v,b.z-w)
+   line.setXYZ(j++,b.x-u,b.y-v,b.z-w)
+   line.setXYZ(j++,b.x+u,b.y+v,b.z+w)
+   line.setXYZ(j++,a.x+u,a.y+v,a.z+w)
   }
+  count++
+ }
+ track.children[0].geometry.setDrawRange(0,count*12)
+ track.children[1].geometry.setDrawRange(0,count*6)
+ line.needsUpdate=curtain.needsUpdate=true
 }
 function view(isMap){
+  if(!isMap&&(overview||distance>sceneLimit)){
+   distance=overview?detailDistance:178
+   followAircraft(true)
+  }
   topView=isMap
+  if(!isMap){
+   if(mainVisual.dirty)rebuild(path)
+   for(const v of fleet.values())if(v.visual.dirty)rebuild(v.points,v.visual)
+  }
   if(!isMap && $('layer').value==='street')$('layer').value='satellite'
   map.style.display=isMap?'block':'none'
   stage.style.display=isMap?'none':'block'
-  $('three').classList.toggle('active',!isMap);$('two').classList.toggle('active',isMap)
+  $('three').classList.toggle('active',!isMap);$('two').classList.toggle('active',isMap&&!overview)
   $('caption').textContent=isMap?'Local map · North up':demoScene?'Simulated terrain':'Relative altitude · 20 m grid'
 }
-$('three').onclick=()=>view(false);$('two').onclick=()=>view(true)
-function zoom(k){distance=Math.max(35,Math.min(10000,distance*k))}
+$('three').onclick=()=>view(false);$('two').onclick=()=>{if(overview)followAircraft(true);view(true)}
+function zoom(k){
+ setOverview(false)
+ setFitting(false)
+ distance=Math.max(35,Math.min(topView?mapLimit:sceneLimit,distance*k))
+}
 $('plus').onclick=()=>zoom(.75); $('minus').onclick=()=>zoom(1/.75)
 $('north').onclick=()=>{bearing=0;tilt=.39}
-$('follow').onclick=()=>{
-  following=!following;$('follow').classList.toggle('active',following)
-}
+$('follow').onclick=()=>followAircraft(!following)
 $('full').onclick=()=>document.fullscreenElement?document.exitFullscreen():$('view').requestFullscreen()
 for(const el of [map,stage]){
   el.onwheel=e=>{e.preventDefault();zoom(Math.exp(e.deltaY*.001))}
@@ -204,7 +258,8 @@ for(const el of [map,stage]){
     const dx=e.clientX-drag[0],dy=e.clientY-drag[1]
     drag=[e.clientX,e.clientY]
     if(topView||e.shiftKey||e.buttons===2){
-      following=false;$('follow').classList.remove('active')
+      setOverview(false)
+      followAircraft(false)
       const a=topView?0:bearing, k=distance/el.clientHeight*(topView?3:1)
       center.x-=k*(dx*cos(a)+dy*sin(a));center.z-=k*(dy*cos(a)-dx*sin(a))
     }else{
@@ -235,12 +290,22 @@ function drawMap(d){
   for(let y=(Y(0)%(k*step));y<h;y+=k*step){c.moveTo(0,y);c.lineTo(w,y)}
   c.stroke()
   c.fillStyle='white';c.font='12px monospace';c.shadowColor='#000';c.shadowBlur=4
-  c.fillRect(20,h-74,k*step,2);c.fillText(step+' m',20,h-81)
+  c.fillRect(20,h-74,k*step,2);c.fillText(step>=1000?step/1000+' km':step+' m',20,h-81)
   c.fillText('Origin',X(0)+5,Y(0)-8)
   c.fillRect(X(0)-2,Y(0)-2,5,5)
-  c.strokeStyle='#48fadc';c.lineWidth=3;c.beginPath()
-  path.forEach((p,i)=>{if(!i||p.t-path[i-1].t>2500)c.moveTo(X(p.x),Y(p.z));else c.lineTo(X(p.x),Y(p.z))})
-  c.stroke()
+  function drawTrack(trail,color){
+   c.strokeStyle=color;c.lineWidth=3;c.beginPath()
+   let first=true
+   eachTrackPoint(trail,p=>{
+    if(first||p.gap)c.moveTo(X(p.x),Y(p.z))
+    else c.lineTo(X(p.x),Y(p.z))
+    first=false
+   })
+   c.stroke()
+  }
+  for(const v of fleet.values())drawTrack(v.points,v.color)
+  if(fleet.size)return
+  drawTrack(path,'#48fadc')
   if(marker&&markerType==='model'){
     c.save();c.translate(X(marker.x),Y(marker.z));c.scale(markerScale,markerScale)
     c.rotate((d.heading??d.yaw??0)*rad)
@@ -250,7 +315,25 @@ function drawMap(d){
     c.fillStyle='#10aa97';c.fill();c.strokeStyle='white';c.stroke();c.restore()
   }
 }
+function modelScale(){
+ return markerScale*(fleet.size>1?.62:1)
+}
+function placeAircraft(visual,d,p,range){
+  const {aircraft,rotors,track}=visual
+  const [quad,wing]=aircraft.children
+  if(track.children[1])track.children[1].visible=$('layer').value==='offline'
+  aircraft.visible=markerType==='model' && !!p && d.roll!=null && d.pitch!=null && (d.heading??d.yaw)!=null
+  if(p){
+    const lift=geography.surface.visible?Math.max(0,1-Math.abs(p.y-groundY)/3)*range*.032*modelScale():0
+    aircraft.position.set(p.x,p.y+lift,p.z)
+    aircraft.rotation.set((d.pitch||0)*rad,-(d.heading??d.yaw??0)*rad,-(d.roll||0)*rad,'YXZ')
+    wing.visible=d.vehicle===1 || (d.vehicle>=19&&d.vehicle<=25);quad.visible=!wing.visible
+    aircraft.scale.setScalar(range/178*modelScale())
+    if(d.armed)rotors.forEach((r,i)=>r.rotation.y=performance.now()*.02*(i%2?1:-1))
+  }
+}
 function renderScene(d,p){
+  if(fitting)fitAircraft()
   marker=p
   if(p&&following)center.set(p.x,p.y,p.z)
   $('north').firstElementChild.style.transform='rotate('+(topView?0:bearing)+'rad)'
@@ -268,19 +351,12 @@ function renderScene(d,p){
       layer.position.z=Math.round(center.z/step)*step
     }
   }
-  aircraft.visible=markerType==='model' && !!p && d.roll!=null && d.pitch!=null && (d.heading??d.yaw)!=null
-  if(p){
-    aircraft.position.set(p.x,p.y,p.z)
-    aircraft.rotation.set((d.pitch||0)*rad,-(d.heading??d.yaw??0)*rad,-(d.roll||0)*rad,'YXZ')
-    wing.visible=d.vehicle===1 || (d.vehicle>=19&&d.vehicle<=25);quad.visible=!wing.visible
-    aircraft.scale.setScalar(range/178*markerScale)
-    if(d.armed)rotors.forEach((r,i)=>r.rotation.y=performance.now()*.02*(i%2?1:-1))
-  }
   camera.position.set(sin(bearing)*cos(tilt),sin(tilt),cos(bearing)*cos(tilt)).multiplyScalar(range).add(center)
   camera.lookAt(center)
   scene.fog.density=(demoScene?.00133:.00032)*Math.min(1,300/range)
   geography.relief(range)
   if(!fogOn)scene.fog.density=0
-  if(track.children[1])track.children[1].visible=$('layer').value==='offline'
+  placeAircraft(mainVisual,d,fleet.size?null:p,range)
+  for(const v of fleet.values())placeAircraft(v.visual,v.data,v.position,range)
   renderer.render(scene,camera)
 }

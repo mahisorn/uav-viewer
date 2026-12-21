@@ -50,6 +50,16 @@ class ReceiverTest(unittest.TestCase):
         self.assertNotIn('lat', self.rx.snapshot(3.1)['data'])
         self.assertFalse(self.rx.snapshot(5)['data'])
 
+    def test_landed_state(self):
+        e = self.enc
+        self.rx.feed(heartbeat(e, True), 0)
+        for state in (mav.MAV_LANDED_STATE_ON_GROUND, mav.MAV_LANDED_STATE_TAKEOFF,
+                      mav.MAV_LANDED_STATE_IN_AIR, mav.MAV_LANDED_STATE_LANDING):
+            self.rx.feed(e.extended_sys_state_encode(0, state).pack(e), 1)
+            self.assertEqual(self.rx.snapshot(1)['data']['landedState'], state)
+        self.rx.feed(heartbeat(e, True), 2)
+        self.assertNotIn('landedState', self.rx.snapshot(4)['data'])
+
     def test_v1(self):
         e=self.enc
         self.rx.feed(e.heartbeat_encode(2,3,1,3,4).pack(e,force_mavlink1=True),0)

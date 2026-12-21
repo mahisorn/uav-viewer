@@ -96,6 +96,8 @@ class Receiver:
                         self.passes.reached(now, m.seq, self.download.route)
                     elif not self.download.revision:
                         self.events.append([time.time()*1000, 5, f'WP {m.seq} reached · Read waypoints to measure passes'])
+                elif kind == 'EXTENDED_SYS_STATE':
+                    self.update(now, landedState=m.landed_state)
                 elif kind == 'GLOBAL_POSITION_INT':
                     if m.lat or m.lon:
                         self.passes.position(now, m.lat/1e7, m.lon/1e7)

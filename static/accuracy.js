@@ -40,11 +40,18 @@ function parseRoute(raw){
 }
 const rowText=p=>[p.lat.toFixed(8),p.lon.toFixed(8),p.alt??''].join(',')
 let route=[],historyRows=[],target=0,drawing=false,run=null,lastId=null,storageKey,accuracyOn=false
-function resetAccuracy(isDemo){
+function resetAccuracy(isDemo,craft){
  resetMission()
  storageKey=isDemo?'vector.demo':'vector.live'
- let saved
- try{saved=JSON.parse(localStorage.getItem(storageKey))}catch{}
+ if(craft)storageKey+='.'+craft.link.short+'.'+craft.system
+ let saved=craft?.accuracy
+ try{
+  saved??=JSON.parse(localStorage.getItem(storageKey))
+  if(craft&&!saved){
+   const previous=JSON.parse(localStorage.getItem('vector.live'))
+   if(previous)saved={...previous,historyRows:previous.historyRows.filter(row=>row.system===craft.system)}
+  }
+ }catch{}
  route=saved?.route||[]
  historyRows=saved?.historyRows||[]
  if(!route.length&&isDemo){
@@ -111,13 +118,15 @@ function replaceRoute(points){
 function setDrawing(flag){
  drawing=flag
  if(flag){
+  setOverview(false)
+  setFitting(false)
   view(true)
   if(following)$('follow').click()
  }
  $('draw').classList.toggle('active',flag)
  text('draw',flag?'Done':'Draw on map')
  $('three').disabled=flag||!renderer
- text('hint',flag?'Click the map to append a waypoint. Drag to pan.':'Gold reference · Mint track. Errors use reported positions.')
+ text('hint',flag?'Click the map to append a waypoint. Drag to pan.':'Gold reference · Aircraft track. Errors use reported positions.')
 }
 function toggleAccuracy(){
  accuracyOn=!accuracyOn
@@ -209,7 +218,7 @@ function measure(d){
  updateMission(d)
  if(d.lat!=null)Object.assign(d,errors(d,route,target,$('scope').selectedIndex===1))
  if(!drawing&&route.length){
-  text('hint',d.lat==null?'Waiting for position.':'Gold reference · Mint track · '+(d.segment!=null?'Leg '+wpNumber(d.segment-1)+' → '+wpNumber(d.segment):'Waypoint only'))
+  text('hint',d.lat==null?'Waiting for position.':'Gold reference · Aircraft track · '+(d.segment!=null?'Leg '+wpNumber(d.segment-1)+' → '+wpNumber(d.segment):'Waypoint only'))
  }
  const tol=Number($('tolerance').value)
  $('accuracyHud').hidden=!(accuracyOn||run)||d.miss==null
@@ -257,23 +266,40 @@ function finishPass(reason){
  refreshRoute();save()
 }
 
+// World X uses the WGS84 parallel at the first fix. World Z uses the
+// meridian arc so north/south scale follows latitude over longer flights.
+function eastScale(lat){
+ const phi=lat*rad
+ return 6378137*rad*cos(phi)/Math.sqrt(1-.00669437999*sin(phi)**2)
+}
+function northing(lat){
+ const phi=lat*rad
+ return 6367449.1458*phi-16038.5087*sin(2*phi)+16.8326*sin(4*phi)-.022*sin(6*phi)
+}
+function wrapLongitude(lon){return ((lon+180)%360+360)%360-180}
 function projection(){
  const ref=demo?simulated(0):(origin??(showMission?route[0]:null))
  if(!ref)return null
- const scale=demo?90700:111195*cos(ref.lat*rad)
- return {ref,scale,project:p=>({x:(((p.lon-ref.lon+540)%360)-180)*scale,z:(ref.lat-p.lat)*111195,y:p.alt??0})}
+ const scale=demo?90700:Math.max(.001,eastScale(ref.lat))
+ const base=northing(ref.lat)
+ const south=lat=>demo?(ref.lat-lat)*111195:base-northing(lat)
+ function latitude(z){
+  let lat=ref.lat-z/111195
+  if(!demo)for(let i=0;i<3;i++)lat+=(south(lat)-z)/111195
+  return lat
+ }
+ const project=p=>({x:wrapLongitude(p.lon-ref.lon)*scale,z:south(p.lat),y:p.alt??0})
+ return {ref,scale,project,south,latitude}
 }
 function fitRoute(){
  const proj=projection()
  if(!proj)return text('hint','Waiting for aircraft position to center map.')
+ setOverview(false)
+ followAircraft(false)
  view(true)
- if(following)$('follow').click()
- const pts=route.map(proj.project)
- if(position)pts.push(position)
- const xs=pts.map(p=>p.x),zs=pts.map(p=>p.z)
- center.x=(Math.min(...xs)+Math.max(...xs))/2;center.z=(Math.min(...zs)+Math.max(...zs))/2
- distance=Math.min(10000,Math.max(35,Math.max((Math.max(...xs)-Math.min(...xs))*map.clientHeight/map.clientWidth,
-  Math.max(...zs)-Math.min(...zs))*.54))
+ const bounds=new T.Box3().setFromPoints(route.map(proj.project))
+ if(position)bounds.expandByPoint(position)
+ fitMap(bounds)
 }
 $('fit').onclick=fitRoute
 let clickStart
@@ -284,8 +310,9 @@ map.addEventListener('click',e=>{
  if(!proj)return text('hint','Waiting for aircraft position.')
  if(route.length>=2000)return text('hint','Maximum of 2,000 waypoints.')
  const k=distance*3/map.clientHeight
- const lat=proj.ref.lat-(center.z+(e.offsetY-map.clientHeight/2)*k)/111195
- const lon=proj.ref.lon+(center.x+(e.offsetX-map.clientWidth/2)*k)/proj.scale
+ const lat=proj.latitude(center.z+(e.offsetY-map.clientHeight/2)*k)
+ const lon=wrapLongitude(proj.ref.lon+(center.x+(e.offsetX-map.clientWidth/2)*k)/proj.scale)
+ if(Math.abs(lat)>90)return text('hint','Outside coordinate coverage.')
  if(confirmReplace())replaceRoute([...route,{lat,lon,alt:null}])
 })
 function overlay(){
@@ -298,7 +325,12 @@ function overlay(){
   const v=new T.Vector3(p.x,p.y,p.z).project(camera)
   return v.z>1||v.z< -1?null:[(v.x+1)*w/2,(1-v.y)*h/2]
  }
- const coords=route.map(q=>screen(proj.project(q)))
+ const offset=selected&&position?position.y-data.alt:0
+ const coords=route.map(q=>{
+  const p=proj.project(q)
+  p.y+=offset
+  return screen(p)
+ })
  c.lineWidth=2;c.strokeStyle='#ffcb62';c.setLineDash([6,4]);c.beginPath()
  for(let i=1;i<coords.length;i++){
   if(coords[i-1]&&coords[i]){c.moveTo(...coords[i-1]);c.lineTo(...coords[i])}

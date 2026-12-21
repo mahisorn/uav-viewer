@@ -2,13 +2,13 @@
 
 [Open the viewer](https://mahisorn.github.io/uav-viewer/) · [MIT license](LICENSE)
 
-A MAVLink monitor for ArduPilot with on-demand mission downloads. The 3D track, time plots and status messages take inspiration from [UAV Log Viewer](https://ardupilot.org/copter/docs/common-uavlogviewer.html). The receiver works locally with one system at a time. Optional online maps request tiles directly from the browser. Listening is passive until you click **Read waypoints**. The viewer never uploads a mission, arms, or changes modes.
+A MAVLink monitor for ArduPilot with on-demand mission downloads. The 3D track, time plots and status messages take inspiration from [UAV Log Viewer](https://ardupilot.org/copter/docs/common-uavlogviewer.html). The browser can show several aircraft on one map. Each local Python server monitors one aircraft and supports mission downloads. Optional online maps request tiles directly from the browser. Listening is passive until you click **Read waypoints**. The viewer never uploads a mission, arms, or changes modes.
 
 ## GitHub Pages without Python
 
 The hosted viewer starts in **Demo flight**. Maps, plots, CSV and WPL route imports, manual accuracy passes and CSV exports run in the browser. Open **Connection** for live telemetry. Browser inputs are read-only. Use the local Python viewer below for **Read waypoints** and automatic reached-waypoint results.
 
-Choose one source on the computer running your browser. Allow local network access if prompted. Use **Disconnect** before switching sources. Verify the displayed system ID. The viewer cannot distinguish a simulator from a real aircraft.
+Choose a source on the computer running your browser. Allow local network access if prompted. Leave **System ID** blank to show every autopilot on that stream, or enter an ID from 1 to 255 to monitor only that aircraft. Verify the source and system ID. The viewer cannot distinguish a simulator from a real aircraft.
 
 ### SITL / MAVProxy
 
@@ -39,7 +39,27 @@ node bridge.js tcp:127.0.0.1:5762
 
 For UDP, forward the ground station output to `127.0.0.1:14551`. In QGroundControl, open **Application Settings → MAVLink** and enable MAVLink forwarding to this address. For TCP, supply the address of a running MAVLink server. Choose **QGroundControl / UDP or TCP → Connect bridge**. Try desktop Chrome or Edge if your browser blocks loopback requests. Keep the terminal open. Use **Disconnect** to stop viewing and Ctrl+C to stop the bridge.
 
-The bridge needs no npm packages. It serves telemetry on loopback port 8765 and accepts requests from `https://mahisorn.github.io` by default. For a fork or custom domain, use the command shown in **Connection**, which adds the site's origin as the final argument. Only allow an origin you trust, including other projects on the same origin. The UDP bridge locks to the first sender. Restart it when the sender changes or the TCP connection closes.
+The bridge needs no npm packages. By default it serves telemetry on loopback port 8765 and accepts requests from `https://mahisorn.github.io`. For a fork or custom domain, use the command shown in **Connection**, which adds the site's origin after the source. Only allow an origin you trust, including other projects on the same origin. The UDP bridge locks to the first sender. Restart it when the sender changes or the TCP connection closes.
+
+### Multiple aircraft and viewers
+
+For **one combined stream**, connect once and leave **System ID** blank. Each aircraft on that stream needs a different MAVLink system ID. One ground station can forward several systems through the same UDP sender. Two separate UDP senders need separate listeners.
+
+For **separate feeds**, run a bridge for each one in its own terminal. Give each bridge a different HTTP port (`--port`, 1–65535) and match its UDP input to the corresponding sender. For example, from the repository root run
+
+```sh
+node static/bridge.js udp:127.0.0.1:14551 --port 8765
+node static/bridge.js udp:127.0.0.1:14552 --port 8767
+```
+
+1. In **Connection → QGroundControl / UDP or TCP**, set **Bridge port** to `8765` and click **Connect bridge**.
+2. Reopen **Connection → Add source**, set **Bridge port** to `8767` and connect. The two aircraft can share a system ID across separate bridges. The viewer adds the port to duplicate labels. Connecting the same feed twice will show duplicate aircraft.
+3. Use **Fit all** to keep aircraft with live positions in view on **3D View** or **Map**. Click a colored system button to follow that aircraft and inspect its telemetry, plots, messages and accuracy. Panning or zooming leaves **Fit all**. Clearing the path affects the selected aircraft only. Switching aircraft ends an active accuracy pass.
+4. Open **Connection** to disconnect one source or all of them. A missing heartbeat marks that aircraft lost after three seconds and hides its marker. Its track remains until cleared or disconnected.
+
+For **independent dashboards**, open a tab or window per viewer. Each can connect to its own bridge or share a bridge with different **System ID** filters. The browser remembers accuracy data by source and ID, so tabs monitoring the same aircraft share saved results.
+
+All aircraft share a local coordinate frame. The first valid position sets the origin. The 3D view aligns reported mean sea level (MSL) altitudes to that aircraft's inferred home elevation. Instruments and accuracy calculations use each aircraft's own relative altitude. For widely separated aircraft, **Fit all** switches to the 2D map when the 3D camera cannot frame them. Use the ground station to verify separation.
 
 ### USB serial
 
@@ -57,6 +77,13 @@ python3 viewer.py --source udp:0.0.0.0:14551
 ```
 
 Open http://127.0.0.1:8080 in a modern browser. With an explicit source the viewer waits for a heartbeat. Without arguments it previews a **Demo flight** until the default UDP listener receives an autopilot heartbeat. Choosing a source in Connection overrides automatic switching for that page. After link loss the viewer stays on MAVLink. Use an explicit source for field work.
+
+For multiple local Python viewers, run one process per aircraft and give each process its own dashboard and UDP ports. Forward the appropriate stream to each UDP port. For example, these two commands serve dashboards on ports 8080 and 8081.
+
+```sh
+python3 viewer.py --source udp:127.0.0.1:14551 --system 1 --port 8080
+python3 viewer.py --source udp:127.0.0.1:14552 --system 2 --port 8081
+```
 
 ### Changing the UDP listening port
 
@@ -79,6 +106,12 @@ Use the actual TCP server address or serial device. Prefer forwarding from the g
 
 The source must already stream HEARTBEAT, ATTITUDE, GLOBAL_POSITION_INT and optionally VFR_HUD, GPS_RAW_INT, SYS_STATUS, BATTERY_STATUS (battery 0) and STATUSTEXT. Use the ground station to configure rates. The viewer locks onto component 1 of the first autopilot or the requested system. Restart to change IDs. No heartbeat for 3 seconds clears the readings. Individual kinematics expire after 3 seconds, GPS and battery after 5 seconds. The browser also detects a stopped event stream. Use as a secondary display alongside your primary ground station.
 
+## Time in air
+
+**Flight telemetry → Time in air** shows hours, minutes and seconds observed in this tab for the selected aircraft. Each aircraft keeps its own timer while you switch views or pause plots. With MAVLink `EXTENDED_SYS_STATE`, the timer includes takeoff, flight and landing while armed. It holds the final time on touchdown or disarm and resets at the next takeoff.
+
+**Estimated** marks a mid-flight connection, a gap during flight or a flight timed using relative altitude. Without a reported landing state, the timer starts at 2 m above home while armed. It stops at 1 m or lower when ground speed is at most 2 m/s and vertical speed is within ±0.5 m/s, or on disarm. Height drift, low flights and landing away from home can affect this estimate. A dash means telemetry is unavailable. The viewer skips gaps and starts a new timer after a reload or source change.
+
 ## Read the aircraft mission before takeoff
 
 1. Connect a two-way MAVLink stream. Wait for the heartbeat and select **Read waypoints**. The viewer downloads the mission from the connected autopilot, opens Accuracy and fits the route on the map. If the aircraft has no fix yet, the first waypoint anchors the preview. Select the crosshair to resume aircraft follow after fitting.
@@ -97,7 +130,7 @@ If a stationary aircraft reports a relative altitude more than 3 m below home, a
 1. Open **Accuracy**. A gold route is included for the demo. For your own reference use **Edit route** to paste coordinates, load CSV or QGC WPL 110, capture the aircraft position, or copy the recent track (up to two minutes). To start blank, clear the editor and save. **Draw on map** appends horizontal points. **Fit** frames the route and aircraft.
 2. Select the target waypoint and tolerance. Use **Nearest segment** for the whole polyline, or **Leg to target** to avoid matching another leg at a crossing. The first waypoint has no inbound leg. Local reference targets are selected manually.
 3. The target plot shows north up, a gold tolerance ring, blue closest approaches and the aircraft in mint. An arrow on the edge points to an off-plot aircraft. Select **Start pass** before approaching, then **Stop pass** after passing the target. Use comparable start and stop locations, flight direction and sample rates each time. Position loss or a source change ends recording. The plot pause button affects plots only.
-4. Compare the closest approaches for the selected target. Mean miss is the average horizontal distance at closest approach. Mean east and north offsets show directional bias. RMS spread is the root mean squared distance of those points from their centroid. A small spread with a large miss means a repeatable offset. Export pass summaries as CSV. Routes and summaries persist in browser local storage, separately for demo and MAVLink. Replacing a route clears its summaries. Live results group by target across system IDs, so clear previous results to isolate a different vehicle.
+4. Compare the closest approaches for the selected target. Mean miss is the average horizontal distance at closest approach. Mean east and north offsets show directional bias. RMS spread is the root mean squared distance of those points from their centroid. A small spread with a large miss means a repeatable offset. Export pass summaries as CSV. Routes and summaries persist in browser local storage, separately for demo and MAVLink. Replacing a route clears its summaries. The browser-only viewer saves each source and system ID separately. Existing live routes and passes for the matching ID are used as initial values. The Python dashboard groups live results across IDs. Clear results when reusing a source and ID for a different vehicle.
 
 CSV example, with optional altitude in metres relative to home:
 
@@ -113,12 +146,20 @@ Horizontal distances use a local WGS84 approximation for nearby flights. Path er
 
 The browser samples the latest position at up to 10 Hz and counts each received position update at most once per pass. Miss distance is the smallest sampled value. Sampling can miss the true closest approach. A stationary vehicle contributes samples. These measures describe the autopilot's reported position, not independently surveyed accuracy. GNSS bias, estimator drift, telemetry gaps and latency can affect them. Use independent ground truth for absolute accuracy checks.
 
+## Long flights
+
+Click **Overview** (the route icon on a narrow screen) to keep the entire recorded flight in view. It includes the tracks of all connected aircraft and the visible reference route or mission. **Map** and **3D View** return to aircraft follow from Overview. Dragging or zooming the map leaves automatic framing. **Accuracy → Fit** frames the route and current aircraft. The 2D map can display up to 1,500 km vertically. Actual width depends on the window.
+
+Each aircraft keeps the latest 1,500 detailed points (roughly 10 minutes) for the 3D curtain. The 2D map also retains a simplified history of up to 4,096 older points. It preserves endpoints, simplifies bends with a 3 m tolerance and thins very complex paths further when necessary. This is a visual record for the current tab. Save a separate telemetry log for complete flight data. Clearing the path, disconnecting the source or reloading the page removes this history. The plot window stays at two minutes.
+
+Gaps over 2.5 seconds and position jumps of 10 km or more start new segments. A large jump during initial GPS acquisition can reset the origin and track. The map uses WGS84 meridian distances, a fixed east-west scale at the initial latitude and longitude wrapping at the date line. Distortion increases far from the starting latitude. Treat the overview as a display, especially near the poles. Waypoint measurements use the reported coordinates independently of track simplification.
+
 ## Maps and terrain
 
 Use the **Offline** dropdown beside **3D View** and **Map**.
 
 - **Satellite** in 3D drapes Esri World Imagery over [Mapzen terrain tiles](https://registry.opendata.aws/terrain-tiles/). Rotate by dragging, zoom with the wheel and Shift-drag to pan.
-- In both **3D View** and **Map**, zooming past the available satellite detail enlarges lower-resolution imagery for the same area. It may look softer at close range. The viewer checks progressively coarser tiles down to zoom level 13.
+- In both **3D View** and **Map**, zooming past the available satellite detail enlarges lower-resolution imagery for the same area. It may look softer at close range. The viewer checks progressively coarser tiles down to zoom level 13 for close views and up to two levels below the requested zoom for regional views.
 - **Map** with Satellite gives a north-up overhead view. **Streets · 2D** opens OpenStreetMap. Switching back to 3D from Streets selects Satellite.
 - **Offline** keeps the local metric grid for MAVLink or the simulated landscape for the demo. Select this to stop requesting tiles. Unavailable tiles can leave gaps. The grid remains available if the entire basemap cannot load.
 - **Accuracy → Draw on map** uses the same coordinates on each basemap. Use **Fit** to frame a route. Online layers need an initial position and cover Web Mercator latitudes up to 85°.
@@ -127,9 +168,23 @@ The default is offline. Online tile requests reveal the approximate viewed area 
 
 For near-ground starts (within 3 m relative altitude), the terrain elevation at the first fix sets the visual zero. For airborne starts the viewer infers home MSL as reported MSL minus relative altitude. The demo uses its synthetic origin. Aircraft symbols are raised slightly near the ground for visibility. Imagery and elevation can be outdated, offset or coarse. Terrain is for visual context only. Never infer clearance or obstacle separation from this view. Accuracy calculations continue using the original telemetry and waypoint coordinates.
 
+### Data use and caching
+
+Open the **aircraft icon → Map detail** to adjust tile loading. **Full** prioritizes detail with up to eight simultaneous loads. **Data saver** uses one lower zoom level, skips extra 3D imagery refinement, reduces terrain mesh detail and starts up to four loads at once. **Auto** switches to Data saver when the browser signals reduced data use or a tile takes over 1.5 seconds, then reevaluates after 30 seconds. Center tiles load first. Requests outside the current view are dropped and stalled requests time out after 15 seconds.
+
+**Tile cache** sets the in-memory target to 96, 128 (default) or 256 entries. The panel shows current loads and cached images. Visible tiles can exceed the target. Older off-screen entries are evicted first. The viewer reuses completed images between online layer changes and releases unused 3D resources. Changing the map origin, opening a local tile set or reloading resets the viewer cache. The browser may separately cache responses according to HTTP headers. Online imagery requires connectivity for uncached areas. The viewer does not bulk-download routes from the [public street](https://operations.osmfoundation.org/policies/tiles/) or [satellite](https://www.arcgis.com/home/item.html?id=10df2279f9684e4a9f6a7f08febac2a9) services.
+
+### Local maps without internet
+
+For offline use, keep a copy of the viewer on the computer and open `static/index.html` or run the local Python server. In browsers with folder selection, open the **aircraft icon → Open tile folder**. Choose a folder of 256 × 256 XYZ Web Mercator tiles you have permission to store. The browser reads files locally and selects **Local tiles**. Reselect the folder after a reload.
+
+- Store imagery as `z/x/y.png`, `z/x/y.jpg` or `z/x/y.webp` directly inside the folder or under `imagery/`. Include overview zoom levels as well as close detail. Coarser imagery can fill missing higher zoom levels.
+- Optionally include lossless elevation tiles in Terrarium format at `terrarium/z/x/y.png`. Normal 3D views use elevation zoom 13. Wider 3D views may need lower levels.
+- With no elevation folder the viewer shows imagery on flat ground. Missing coverage can leave gaps. The local layer never fetches missing tiles from the internet.
+
 ## Display and tests
 
-Drag to orbit, Shift-drag to pan, scroll to zoom and use the crosshair to toggle follow. The trash icon below it clears the drawn flight path in this tab only. Plots, the downloaded mission, waypoint results and pass history are kept, and the button is disabled while a pass is recording. Otherwise the path keeps the latest 1,500 points, about ten minutes. Offline live 3D uses a local grid at relative altitude zero. The map is a north-up metric plot centered initially on the first position. Neither provides terrain clearance. Aircraft models are symbolic and scaled for visibility. The synthetic landscape appears only in the demo. WebGL 2 is required for 3D. Three.js r169 is bundled as a classic script under its MIT license.
+Drag to orbit, Shift-drag to pan, scroll to zoom and use the crosshair to toggle follow. The trash icon below it clears the drawn flight path in this tab only. Plots, the downloaded mission, waypoint results and pass history are kept, and the button is disabled while a pass is recording. Offline live 3D uses a local grid at relative altitude zero. The map is a north-up metric plot centered initially on the first position. Neither provides terrain clearance. Aircraft models are symbolic and scaled for visibility. The synthetic landscape appears only in the demo. WebGL 2 is required for 3D. Three.js r169 is bundled as a classic script under its MIT license.
 
 ```sh
 python3 -m unittest discover -s tests
@@ -139,7 +194,7 @@ python3 tests/replay_serial.py /path/to/sitl/mav.tlog
 python3 tests/sitl.py ../ardupilot-4.4.4
 ```
 
-The dashboard test uses a mock browser and renderer. The bridge test needs local sockets and port 8765 free. The serial replay test needs a POSIX pseudo-terminal and a SITL log containing SIMSTATE. The live smoke test requires local sockets and a built ArduCopter binary. It starts a disarmed quad in a temporary directory on instance 78 with simulator file logging disabled, checks position and attitude through UDP and the HTTP event stream, then stops both processes.
+The dashboard test uses a mock browser and renderer. The bridge test runs two bridges concurrently on temporary loopback ports. The serial replay test needs a POSIX pseudo-terminal and a SITL log containing SIMSTATE. The live smoke test requires local sockets and a built ArduCopter binary. It starts a disarmed quad in a temporary directory on instance 78 with simulator file logging disabled, checks position and attitude through UDP and the HTTP event stream, then stops both processes.
 
 
 For an optional online browser test, run the viewer against the default Canberra SITL with a valid fix, install Playwright Core with `npm install --prefix .test-sitl/ui playwright-core` and run `node tests/maps.js` with Google Chrome installed. The test uses a fresh browser profile, downloads tiles for the test location and writes screenshots under `.test-sitl/ui`.

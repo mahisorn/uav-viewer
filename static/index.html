@@ -7,10 +7,12 @@
 <link rel="stylesheet" href="style.css">
 <script defer src="vendor/three.js"></script>
 <script defer src="scene.js"></script>
+<script defer src="flightpath.js"></script>
 <script defer src="accuracy.js"></script>
 <script defer src="geography.js"></script>
 <script defer src="mission.js"></script>
 <script defer src="mavlink.js"></script>
+<script defer src="fleet.js"></script>
 <script defer src="app.js"></script>
 </head>
 <body>
@@ -28,11 +30,17 @@
 <section id="view">
 <div id="stage"></div><canvas id="map"></canvas><canvas id="routeOverlay"></canvas>
 <div class="views float"><button id="three" class="active"><i data-i="box"></i>3D View</button><button id="two"><i data-i="map"></i>Map</button>
+<button id="overview" title="Show full flight on map" aria-label="Flight overview" aria-pressed="false"><i data-i="route"></i><span>Overview</span></button>
 <select id="layer" aria-label="Map layer" title="Online layers request map tiles for the visible area from third parties">
 <option value="offline">Offline</option>
 <option value="satellite">Satellite</option>
 <option value="street">Streets · 2D</option>
+<option value="local" id="localLayer" hidden>Local tiles</option>
 </select></div>
+<div id="fleet" class="float" hidden>
+<div id="aircraftList" role="group" aria-label="Select aircraft"></div>
+<button id="fitAll" title="Keep all aircraft in view">Fit all</button>
+</div>
 <div class="controls">
 <button id="north" title="Face north"><svg width="44" height="44" viewBox="-22 -22 44 44"><text x="0" y="-11" fill="white" text-anchor="middle" font-size="9">N</text><path d="M0 -9L6 5H-6Z" fill="#ff705f"/><path d="M0 16L6 5H-6Z" fill="white"/></svg></button>
 <div class="float"><button id="plus" title="Zoom in"><i data-i="plus"></i></button><button id="minus" title="Zoom out"><i data-i="minus"></i></button></div>
@@ -49,6 +57,18 @@
 <label class="switch">Fog<input type="checkbox" id="fogOn" checked></label>
 <label class="switch">20 m contours<input type="checkbox" id="contours"></label>
 <small>Contours show on 3D terrain (demo or Satellite), in metres above home.</small>
+<label class="mapOption">Map detail<select id="mapDetail">
+<option value="auto">Auto</option><option value="low">Data saver</option><option value="high">Full</option>
+</select></label>
+<label>Tile cache<select id="tileLimit">
+<option value="96">96 tiles</option><option value="128" selected>128 tiles</option><option value="256">256 tiles</option>
+</select></label>
+<small id="tileStats">Offline grid</small>
+<div id="localTools" hidden>
+<input type="file" id="tileFiles" webkitdirectory multiple hidden>
+<button id="openTiles">Open tile folder</button>
+<small id="tileInfo" role="status">Use local XYZ images in z/x/y folders. Files stay on this device.</small>
+</div>
 <div id="groundTools" hidden><div class="tools"><button id="setGround" title="Draw the ground at the aircraft's reported height. Display only.">Set ground at aircraft</button><button id="resetGround">Reset</button></div>
 <small id="groundInfo"></small></div>
 </div>
@@ -64,6 +84,9 @@
 <section class="panel" id="telemetry">
 <div class="heading"><i data-i="pulse"></i>Flight telemetry<span class="space"></span><span id="armed" class="badge"></span></div>
 <div class="identity"><i data-i="drone"></i><b id="vehicle"></b><div class="space"></div><span id="mode"></span></div>
+<div class="airtime" title="Time observed in this tab. Estimates include altitude-based detection, partial flights and telemetry gaps.">
+<i data-i="clock"></i>Time in air<span class="space"></span><small id="timeEstimate" hidden>Estimated</small><b id="airTime"></b>
+</div>
 <div class="instrument"><canvas id="horizon"></canvas></div>
 <div id="angles"></div><div id="metrics"></div>
 <div class="health"><i data-i="sat"></i><span id="gps"></span><div class="space"></div><i data-i="battery"></i><span id="battery"></span></div>
@@ -120,6 +143,8 @@
 <div class="heading">Connection<div class="space"></div><button id="close" aria-label="Close">✕</button></div>
 <div class="body"><p id="details"></p><p id="link"></p>
 <div id="browserTools" hidden>
+<div id="connections"></div>
+<button id="addInput" hidden><i data-i="plus"></i>Add source</button>
 <div id="inputOptions">
 <label for="inputKind">Telemetry source</label>
 <select id="inputKind">
@@ -129,6 +154,7 @@
 <option value="custom">Custom WebSocket</option>
 <option value="serial">USB serial</option>
 </select>
+<label class="filter">System ID <input type="number" min="1" max="255" step="1" placeholder="All" id="systemFilter"></label>
 <div id="sitlHelp">
 <p>Use a local MAVProxy instance with <b>wsproto</b> installed. In its console, add a WebSocket output for this viewer.</p>
 <code>output add wsserver:127.0.0.1:8766</code>
@@ -146,7 +172,8 @@
 </div>
 <button id="socketConnect">Connect WebSocket</button>
 <div id="networkTools">
-<p>In QGroundControl, enable MAVLink forwarding to <b>127.0.0.1:14551</b>. For TCP, use your MAVLink server address.</p>
+<label class="filter">Bridge port <input type="number" min="1" max="65535" step="1" value="8765" required id="bridgePort"></label>
+<p>Use a different bridge port for each process. Forward QGroundControl to a separate UDP address for each feed, such as <b id="udpExample"></b>. For TCP, use your MAVLink server address.</p>
 <p>Download <a href="bridge.js" download>bridge.js</a> and run one command with Node.js on this computer. Allow local network access when prompted.</p>
 <code id="bridgeCommands"></code>
 <button id="bridgeConnect">Connect bridge</button>
@@ -162,8 +189,8 @@
 </div>
 </div>
 <p id="inputResult" role="status"></p>
-<p>Use a trusted MAVLink stream. This viewer only reads telemetry. Import routes in Accuracy → Edit route. Mission downloads require the local Python viewer.</p>
-<button id="disconnect" hidden>Disconnect</button>
+<p>Leave System ID blank to show all aircraft on a trusted stream. This viewer only reads telemetry. Import routes in Accuracy → Edit route. Mission downloads require the local Python viewer.</p>
+<button id="disconnect" hidden>Disconnect all</button>
 </div>
 <div id="serverTools" hidden>
 <form id="udpForm" hidden>
