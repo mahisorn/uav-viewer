@@ -33,7 +33,8 @@ function dashboard(server){
    assert(camera.position.toArray().every(Number.isFinite))
   }
  }
- load('scene');load('flightpath');load('accuracy');load('geography');load('mission');load('mavlink');load('fleet');load('app')
+ load('windows');load('scene');load('flightpath');load('accuracy');load('geography');load('mission');load('mavlink');load('fleet')
+ load('dataflash');load('analysis');load('replay');load('app')
  return {page,run,ids}
 }
 const {page,run,ids}=dashboard(true)
@@ -347,6 +348,8 @@ console.log('PASS downloaded route, sequence tracking, result and aircraft symbo
 
 // Frames packed with pymavlink, including truncated MAVLink 2 payloads.
 const frames={
+ vibration:'fd1d0000000c01f1000000000000000000000000803f0000004000004040040000000500000006056b',
+ nav:'fd190000000c013e00000000803f000000400000c0400000e0400000004103000400050bb2',
  ground:'fd020000000c01f500000001cb53',
  takeoff:'fd020000000c01f5000000037b60',
  flying:'fd020000000c01f500000002a379',
@@ -376,11 +379,12 @@ for(const b of bytes('v1'))rx.feed([b],0)
 const sys=rx.systems.get(12)
 assert(sys)
 assert.equal(sys.snapshot(0).lat,undefined)
-rx.feed(bytes('other','position','gps','attitude','status','power','air'),10)
+rx.feed(bytes('other','position','gps','attitude','status','power','air','vibration','nav'),10)
 assert.equal(rx.systems.size,2)
 assert.equal(rx.systems.get(13).snapshot(100).lat,undefined)
 assert.equal(sys.events[0][2],'Test flight')
 const d=sys.snapshot(100)
+assert.deepEqual([d.vibeX,d.vibeY,d.vibeZ,d.clip2,d.navRoll,d.navPitch,d.navXte,d.rollRate,d.hdop],[1,2,3,6,1,2,8,0,0])
 assert.deepEqual([d.mode,d.armed,d.lat,d.lon,d.alt,d.msl,d.speed,d.climb,d.heading,d.fix,d.sats,d.air,d.volts,d.amps,d.battery],
  ['AUTO',true,13,99,75,250,5,1,null,3,17,10,15.9,1.1,72])
 assert(Math.abs(d.roll-5.73)<.01&&Math.abs(d.yaw-342.81)<.01)

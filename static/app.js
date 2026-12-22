@@ -1,4 +1,6 @@
 const icons={
+ pop:'M13 4h7v7M20 4L10 14M10 5H4v15h15v-6',
+ folder:'M3 6h7l2 3h9v10H3z',
  route:'M7 6a2.5 2.5 0 1 1-5 0 2.5 2.5 0 1 1 5 0M7 6h10a3 3 0 0 1 0 6H7a3 3 0 0 0 0 6h10m5 0a2.5 2.5 0 1 1-5 0 2.5 2.5 0 1 1 5 0',
  clock:'M22 12a10 10 0 1 1-20 0 10 10 0 1 1 20 0 M12 6v6l4 2',
  plug:'M6 8h12v4a6 6 0 0 1-12 0zM9 8V3m6 5V3m-3 15v4',
@@ -78,7 +80,7 @@ function durationText(ms){
 }
 function instruments(d){
  text('time',utc(Date.now()))
- text('vehicle',demo?'Quadcopter':fleet.size>1?selected.label:packet?.system?'System '+packet.system:'MAVLink')
+ text('vehicle',reviewing?'Recorded flight':demo?'Quadcopter':fleet.size>1?selected.label:packet?.system?'System '+packet.system:'MAVLink')
  text('mode',d.mode||'—')
  text('airTime',durationText(d.airTime))
  $('timeEstimate').hidden=demo||d.airTime==null||!(selected?.timer||flightTimer).estimated
@@ -90,22 +92,28 @@ function instruments(d){
  for(const k of ['roll','pitch','heading'])text(k,number(d[k],k==='heading'?0:1,'°'))
  text('coords',d.lat==null?'No position':Math.abs(d.lat).toFixed(6)+'° '+(d.lat<0?'S':'N')+'  '+Math.abs(d.lon).toFixed(6)+'° '+(d.lon<0?'W':'E'))
  horizon(d)
+ updateWindows()
 }
-const groups={Accuracy:['miss','xte','vertical'],Motion:['alt','speed','climb'],Attitude:['roll','pitch','heading'],Power:['volts','amps'],Speed:['speed','air','climb']}
+Object.assign(units,liveLabels)
+const groups={Navigation:['roll','navRoll','pitch','navPitch'],Vibration:['vibeX','vibeY','vibeZ'],
+ Rates:['rollRate','pitchRate','yawRate'],GPS:['sats','hdop','fix'],Accuracy:['miss','xte','vertical'],Motion:['alt','speed','climb'],Attitude:['roll','pitch','heading'],Power:['volts','amps'],Speed:['speed','air','climb']}
 let samples=[],paused=null,hover=null,hidden=new Set()
+setupWindows();setupAnalysis()
 function legend(){
+ if(analysisOpen)return chooseChannels(groups[$('fields').value])
  hidden.clear()
  $('legend').replaceChildren()
  groups[$('fields').value].forEach((k,i)=>{
   const b=document.createElement('button')
   b.style.setProperty('--color',palette[i])
-  b.textContent=(k==='alt'?'Altitude':units[k][0])+' ('+units[k][1]+')'
+  b.textContent=(k==='alt'?'Altitude':units[k][0])+(units[k][1]?' ('+units[k][1]+')':'')
   b.onclick=()=>{if(hidden.has(k))hidden.delete(k);else hidden.add(k);b.classList.toggle('hidden')}
   $('legend').append(b)
  })
 }
 $('fields').onchange=legend;legend()
 $('pause').onclick=()=>{
+ zoomTimes=plotDrag=plotCache=null
  paused=paused?null:samples.slice()
  $('pause').innerHTML=icon(paused?'play':'pause')
  $('pause').title=paused?'Resume plots':'Pause plots'
@@ -113,6 +121,7 @@ $('pause').onclick=()=>{
 $('graph').onpointermove=e=>hover=e.offsetX
 $('graph').onpointerleave=()=>hover=null
 function plot(){
+ if(analysisOpen)return analysisPlot()
  const [c,w,h]=canvasContext($('graph')),l=34,r=w-16,b=h-22
  const keys=groups[$('fields').value], duration=parseInt($('range').value)*1000
  const rows=paused||samples,end=rows.at(-1)?.t||Date.now(),start=end-duration
@@ -152,7 +161,7 @@ function plot(){
  if(hover!=null&&data.length){
   const p=data.reduce((a,b)=>Math.abs(x(a.t)-hover)<Math.abs(x(b.t)-hover)?a:b)
   c.fillStyle='#ffffff66';c.fillRect(x(p.t),10,1,b-10)
-  text('tip',[utc(p.t),...keys.filter(k=>!hidden.has(k)).map(k=>units[k][0]+' '+number(p[k],2,' '+units[k][1]))].join('\n'))
+  text('tip',[utc(p.t),...keys.filter(k=>!hidden.has(k)).map(k=>units[k][0]+' '+number(p[k],2,units[k][1]?' '+units[k][1]:''))].join('\n'))
   Object.assign($('tip').style,{display:'block',top:'0',left:Math.max(0,Math.min(w-175,x(p.t)+7))+'px'})
  }
 }
@@ -165,6 +174,9 @@ function simulated(t){
   alt:62+11*sin(t*.147)+4*cos(t*.34),climb:1.617*cos(t*.147)-1.36*sin(t*.34),
   speed:Math.hypot(vx,vz),air:Math.hypot(vx,vz)+2*cos(t*.42)+1,
   heading:(Math.atan2(vx,-vz)/rad+360)%360,roll:12*sin(a)+5*cos(t*.46),pitch:-4+4*sin(t*.32),
+  navRoll:12*sin(a+.04)+5*cos(t*.46+.1),navPitch:-4+4*sin(t*.32+.09),hdop:.7,
+  rollRate:.624*cos(a)-2.3*sin(t*.46),pitchRate:1.28*cos(t*.32),
+  vibeX:2.5+sin(t*4),vibeY:3+cos(t*4.5),vibeZ:4+sin(t*5),
   mode:'AUTO',armed:true,vehicle:2,sats:16,fix:3,battery:84,volts:15.9+.1*cos(t*.6),amps:13+3*cos(.57*t)}
 }
 let demo=false,packet=null,lastPacket=-Infinity,connected=false,started=0,origin=null,points=[],lastEvent=0
@@ -172,7 +184,7 @@ let data={},position=null,chosen=false
 const serverMode=document.documentElement.hasAttribute('data-viewer-server')
 let inputBusy=false,adding=false,flightTimer
 function storeSample(d,t,rows){
- rows.push({...d,t})
+ rows.push({...d,t,power:d.volts!=null&&d.amps!=null?d.volts*d.amps:null})
  while(rows.length&&t-rows[0].t>121000)rows.shift()
 }
 function sample(d,t){
@@ -513,7 +525,9 @@ async function connectInput(kind){
 $('connect').onclick=()=>{portSession=null;portMessage('');details();$('settings').showModal()}
 $('close').onclick=()=>$('settings').close()
 for(const id of ['demo','live'])$(id).onclick=()=>{chosen=true;switchSource(id==='demo');$('settings').close()}
-if(!serverMode){
+if(reviewing){
+ setupReview()
+}else if(!serverMode){
  $('readWP').hidden=$('live').hidden=true
  $('browserTools').hidden=false
  $('bridgePort').oninput=bridgeCommands
@@ -549,16 +563,28 @@ if(!serverMode){
  stream.onerror=()=>{lastPacket=-Infinity}
  switchSource(false)
 }
-setInterval(tick,100)
-let lastRender=0
-function frame(t){
- if(t-lastRender>30){
+let lastRender=0,lastSample=-Infinity
+function refreshDashboard(){
+ const t=performance.now()
+ if(t-lastSample>=95){
+  lastSample=t
+  if(reviewing)reviewTick()
+  else tick()
+ }
+ if(document.hidden)renderFrame(t)
+}
+setInterval(refreshDashboard,100)
+function renderFrame(t){
+ if((!reviewing||review)&&t-lastRender>30){
   if(demo){const d=simulated((Date.now()-started)/1000);renderScene(d,{x:d.x,z:d.z,y:d.alt})}
   else renderScene(data,position)
   overlay()
   drawSymbol()
   lastRender=t
  }
+}
+function frame(t){
+ renderFrame(t)
  requestAnimationFrame(frame)
 }
 requestAnimationFrame(frame)

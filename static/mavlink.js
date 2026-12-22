@@ -46,7 +46,7 @@ class MavlinkReceiver {
   }
   this.pending=bytes.slice(partial??i)
  }
- static crcExtra={0:50,1:124,24:24,30:39,33:104,74:20,147:154,245:130,253:83}
+ static crcExtra={0:50,1:124,24:24,30:39,33:104,62:183,74:20,147:154,241:90,245:130,253:83}
  static copter=['STABILIZE','ACRO','ALT_HOLD','AUTO','GUIDED','LOITER','RTL','CIRCLE','POSITION','LAND',
   'OF_LOITER','DRIFT',,'SPORT','FLIP','AUTOTUNE','POSHOLD','BRAKE','THROW','AVOID_ADSB','GUIDED_NOGPS',
   'SMART_RTL','FLOWHOLD','FOLLOW','ZIGZAG','SYSTEMID','AUTOROTATE','AUTO_RTL']
@@ -88,10 +88,18 @@ class MavlinkSystem {
      heading:u16(26)===65535?null:u16(26)/100})
     break
    case 30: // ATTITUDE
-    update({roll:float(4)*180/Math.PI,pitch:float(8)*180/Math.PI,yaw:(float(12)*180/Math.PI+360)%360})
+    update({roll:float(4)*180/Math.PI,pitch:float(8)*180/Math.PI,yaw:(float(12)*180/Math.PI+360)%360,
+     rollRate:float(16)*180/Math.PI,pitchRate:float(20)*180/Math.PI,yawRate:float(24)*180/Math.PI})
+    break
+   case 62: // NAV_CONTROLLER_OUTPUT
+    update({navRoll:float(0),navPitch:float(4),navAlt:float(8),navXte:float(16),wpDist:u16(24)})
+    break
+   case 241: // VIBRATION
+    update({vibeX:float(8),vibeY:float(12),vibeZ:float(16),
+     clip0:p.getUint32(20,true),clip1:p.getUint32(24,true),clip2:p.getUint32(28,true)})
     break
    case 24: // GPS_RAW_INT
-    update({fix:byte(28),sats:byte(29)===255?null:byte(29)},5000)
+    update({fix:byte(28),hdop:u16(20)===65535?null:u16(20)/100,sats:byte(29)===255?null:byte(29)},5000)
     break
    case 74: // VFR_HUD
     update({air:float(0),throttle:u16(18)})

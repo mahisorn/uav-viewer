@@ -11,7 +11,7 @@ i{display:inline-flex;flex-shrink:0}
 .clock{border-left:1px solid #374250;padding-left:22px}
 .badge{font-size:11px;font-weight:650;text-transform:uppercase;letter-spacing:.55px;gap:7px;border-radius:6px;padding:6px 9px;color:var(--mint);background:#173b36}
 .badge:before{content:"";width:6px;height:6px;background:currentColor;border-radius:50%}
-#status.demo{color:#ffcd7c;background:#3c3021}
+.badge.demo{color:#ffcd7c;background:#3c3021}
 .badge.off{background:#452934;color:#ff9489}
 button,select{cursor:pointer;color:var(--text);background:#202b39;border:1px solid #344151;border-radius:7px;font:inherit;font-size:13px;height:34px;padding:0 12px;justify-content:center;gap:8px}
 button:hover,select:hover{background:#344358!important}
@@ -196,3 +196,95 @@ textarea{resize:vertical;width:100%;height:150px;padding:10px;background:#0c151f
 #tileInfo{overflow-wrap:anywhere}
 @media(max-width:965px){#overview span{display:none}}
 @media(max-width:540px){.views{left:8px}.views button{padding:0 6px}.views button:not(#overview) i{display:none}#layer{margin-left:2px}}
+
+/* Analysis and detached instruments */
+.logLink{display:flex;align-items:center;gap:7px;color:var(--text);background:#202b39;border:1px solid #344151;border-radius:7px;padding:0 11px;height:34px;font-size:13px;text-decoration:none;white-space:nowrap}
+.logLink:hover{background:#344358}
+#dashboard{grid-template-areas:"view side" "plots messages"}
+#view{grid-area:view}
+#telemetry,#accuracy{grid-area:side}
+#plots{grid-area:plots}
+#messages{grid-area:messages}
+#dashboard.analyzing{grid-template-rows:minmax(498px,1fr) minmax(392px,40vh);min-height:942px}
+#dashboard.out-view{grid-template-areas:"plots side" "plots messages"}
+#dashboard.out-plots{grid-template-areas:"view side" "view messages";grid-template-rows:minmax(498px,1fr) 220px;min-height:770px}
+#dashboard.out-plots.out-view{grid-template-areas:"side messages";grid-template-rows:1fr;grid-template-columns:1fr 1fr}
+#dashboard.out-accuracy.out-telemetry{grid-template-areas:"view messages" "plots messages"}
+#dashboard.out-accuracy.out-telemetry:is(.out-plots,.out-view){grid-template-areas:"view messages";grid-template-rows:1fr}
+#dashboard.out-accuracy.out-telemetry.out-view{grid-template-areas:"plots messages"}
+#dashboard.out-accuracy.out-telemetry.out-view.out-plots{grid-template-areas:"messages";grid-template-columns:1fr}
+#windowBar,.panelBar{display:flex;align-items:center;gap:10px;padding:7px 18px;background:#101824;border-bottom:1px solid var(--line);color:#b6c7da;font-size:12px;flex-wrap:wrap}
+#windowBar button,.panelBar button{height:27px;font-size:12px}
+#windowWarning{color:#ffcb83}
+#windowWarning:empty{display:none}
+.panelBar{justify-content:space-between;flex:none}
+.detached{height:100dvh;display:flex;flex-direction:column}
+.detached section{flex:1;border-radius:0;min-height:380px}
+.detached #telemetry,.detached #view{min-height:490px}
+.detached #plots.expanded{min-height:425px}
+.detached .pop{display:none}
+.detached #metrics strong{font-size:clamp(23px,4vh,40px)}
+#telemetry .heading{padding:0 12px;gap:7px}
+.heading .pop{border:0;background:none;flex:none}
+#plots .heading{gap:8px;padding:0 14px;flex-wrap:wrap;height:auto;min-height:49px;padding-block:8px}
+#analyze,#messages #params{width:auto;font-size:12px;padding:0 9px}
+#analyze[aria-pressed=true],#browseLog,#loadLog,#playLog{background:var(--mint);color:#052b24}
+#analysisTools,#transport{display:flex;align-items:center;gap:8px;padding:0 14px 8px}
+#analysisTools input,#paramFilter{background:#0e1722;border:1px solid #344151;color:var(--text);border-radius:6px;padding:6px 10px;font-size:13px;height:30px}
+#analysisTools input{width:27%}
+#analysisTools select,#seek{flex:1;min-width:0;accent-color:var(--mint)}
+#analysisTools button,#transport button{height:30px;font-size:12px;white-space:nowrap;padding:0 9px}
+#analysisStats{margin:0 15px 9px;overflow-x:auto;flex:none}
+#analysisStats table{width:100%;text-align:right;border-collapse:collapse;font:11px var(--mono);white-space:nowrap}
+#analysisStats th,#analysisStats td{padding:3px 5px;border-top:1px solid var(--line)}
+#analysisStats th{color:#a3b3c7;font:500 11px -apple-system,BlinkMacSystemFont,sans-serif}
+#analysisStats :is(th,td):first-child{text-align:left}
+#analysisStats button{height:16px;padding:0;background:none;border:0;font:12px var(--mono)}
+#plotHint,#logInfo{color:#a5b8cd;font-size:11px}
+#plotHint{margin:5px 0 0;min-height:14px}
+#plots.expanded .chart{min-height:100px;margin-bottom:4px}
+#plots.expanded #graph{cursor:crosshair;touch-action:none}
+#plots.expanded #tip{display:none!important}
+#elapsed{font:12px var(--mono);color:var(--mint)}
+#fileName{overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font:13px var(--mono);max-width:32vw}
+.review .clock,.review .airtime,.review #accuracy .summary,.review #spread,.review #passes,.review #progress{display:none}
+.review #dashboard.analyzing{grid-template-rows:minmax(498px,1fr) minmax(424px,42vh);min-height:974px}
+.review #dashboard.out-plots{grid-template-rows:minmax(498px,1fr) 220px;min-height:770px}
+.review #dashboard.out-plots.out-view{grid-template-rows:1fr}
+.review #log .entry{background:none;color:#d1dce7;border-radius:0;border-width:0 0 1px;height:auto;width:100%;text-align:left;justify-content:start}
+#parameters{width:min(400px,96vw)}
+#paramFilter{width:100%;margin:10px 0}
+#paramRows{max-height:55vh;overflow:auto;white-space:pre;font:13px/1.65 var(--mono)}
+#logResult{color:#ffcb83;overflow-wrap:anywhere}
+#logStart::backdrop{background:#080f1bea;backdrop-filter:blur(12px)}
+@media(max-width:1300px){.clock{display:none}header{gap:12px}}
+@media(max-width:990px){.subtitle,#logInfo{display:none}header{padding-inline:12px;gap:8px}.controls{gap:7px}}
+@media(max-width:800px){
+ #dashboard{display:flex;flex-direction:column;height:auto;min-height:0!important}
+ #view{height:max(450px,55vh)}
+ #accuracy,#telemetry{height:520px}
+ #plots{height:260px}
+ #plots.expanded{height:470px}
+ #messages{height:245px}
+ #analysisTools{flex-wrap:wrap}
+ #analysisTools input{min-width:110px}
+ #analysisTools select{min-width:130px}
+ .logLink{font-size:12px;height:31px;padding:0 7px}
+ #elapsed{font-size:10px}
+ #plots .heading{font-size:13px;gap:5px}
+ #plots .heading select{padding-inline:5px}
+ #fileName{max-width:48vw}
+}
+
+@media(min-width:801px) and (max-height:990px){
+ #dashboard.analyzing:not(.out-plots){grid-template-rows:minmax(415px,1fr) 355px;min-height:810px;padding:12px;gap:10px}
+ .review #dashboard.analyzing:not(.out-plots){grid-template-rows:minmax(415px,1fr) 385px;min-height:835px}
+ #dashboard.analyzing #metrics div{padding-block:5px}
+ #dashboard.analyzing #angles{padding-block:6px}
+ #dashboard.analyzing .identity,#dashboard.analyzing .health{height:35px}
+ #dashboard.analyzing .heading{min-height:39px;height:auto;padding-block:5px}
+ #dashboard.analyzing .controls{gap:6px}
+ #dashboard.analyzing .controls button{width:33px;height:33px}
+ #dashboard.analyzing #north{height:42px;width:42px}
+ #dashboard.analyzing #analysisStats :is(td,th){padding-block:2px}
+}

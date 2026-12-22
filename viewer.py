@@ -108,9 +108,16 @@ class Receiver:
                                     heading=m.hdg/100 if m.hdg != 65535 else None)
                 elif kind == 'ATTITUDE':
                     self.update(now, roll=math.degrees(m.roll), pitch=math.degrees(m.pitch),
-                                yaw=math.degrees(m.yaw) % 360)
+                                yaw=math.degrees(m.yaw) % 360, rollRate=math.degrees(m.rollspeed),
+                                pitchRate=math.degrees(m.pitchspeed), yawRate=math.degrees(m.yawspeed))
+                elif kind == 'NAV_CONTROLLER_OUTPUT':
+                    self.update(now, navRoll=m.nav_roll, navPitch=m.nav_pitch,
+                                navXte=m.xtrack_error, navAlt=m.alt_error, wpDist=m.wp_dist)
+                elif kind == 'VIBRATION':
+                    self.update(now, vibeX=m.vibration_x, vibeY=m.vibration_y, vibeZ=m.vibration_z,
+                                clip0=m.clipping_0, clip1=m.clipping_1, clip2=m.clipping_2)
                 elif kind == 'GPS_RAW_INT':
-                    self.update(now, fix=m.fix_type,
+                    self.update(now, fix=m.fix_type, hdop=None if m.eph == 65535 else m.eph/100,
                                 sats=None if m.satellites_visible == 255 else m.satellites_visible)
                 elif kind == 'VFR_HUD':
                     self.update(now, air=m.airspeed, throttle=m.throttle)
@@ -133,7 +140,7 @@ class Receiver:
     def snapshot(self, now, previous=None):
         with self.lock:
             values = {k: v for k, v in self.data.items()
-                      if now-self.times[k] < (5 if k in ('volts','battery','amps','fix','sats') else 3)
+                      if now-self.times[k] < (5 if k in ('volts','battery','amps','fix','sats','hdop') else 3)
                       and (not isinstance(v, float) or math.isfinite(v))}
             if 'armed' not in values:
                 values.clear()

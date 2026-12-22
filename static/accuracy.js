@@ -5,7 +5,7 @@ function errors(p,route,target,legOnly){
  const points=route.map(q=>({x:(((q.lon-p.lon+540)%360)-180)*east,y:(q.lat-p.lat)*north,alt:q.alt}))
  const q=points[target]
  if(!q)return {}
- const out={east:-q.x,north:-q.y,miss:Math.hypot(q.x,q.y),dz:q.alt==null?null:p.alt-q.alt}
+ const out={east:-q.x,north:-q.y,miss:Math.hypot(q.x,q.y),dz:q.alt==null||p.alt==null?null:p.alt-q.alt}
  for(let i=1;i<points.length;i++){
   if(legOnly&&i!==target)continue
   const a=points[i-1],b=points[i],dx=b.x-a.x,dy=b.y-a.y
@@ -13,7 +13,7 @@ function errors(p,route,target,legOnly){
   const distance=Math.hypot(a.x+dx*u,a.y+dy*u)
   if(out.xte!=null&&out.xte<=distance)continue
   out.xte=distance;out.segment=i
-  out.vertical=a.alt==null||b.alt==null?null:p.alt-(a.alt+(b.alt-a.alt)*u)
+  out.vertical=p.alt==null||a.alt==null||b.alt==null?null:p.alt-(a.alt+(b.alt-a.alt)*u)
  }
  return out
 }
@@ -42,9 +42,9 @@ const rowText=p=>[p.lat.toFixed(8),p.lon.toFixed(8),p.alt??''].join(',')
 let route=[],historyRows=[],target=0,drawing=false,run=null,lastId=null,storageKey,accuracyOn=false
 function resetAccuracy(isDemo,craft){
  resetMission()
- storageKey=isDemo?'vector.demo':'vector.live'
+ storageKey=reviewing?'vector.review':isDemo?'vector.demo':'vector.live'
  if(craft)storageKey+='.'+craft.link.short+'.'+craft.system
- let saved=craft?.accuracy
+ let saved=reviewing?{}:craft?.accuracy
  try{
   saved??=JSON.parse(localStorage.getItem(storageKey))
   if(craft&&!saved){
@@ -68,7 +68,7 @@ function resetAccuracy(isDemo,craft){
  setDrawing(false);refreshRoute()
 }
 function save(){
- if(showMission)return
+ if(showMission||reviewing)return
  try{
   localStorage.setItem(storageKey,JSON.stringify({route,historyRows,target,tolerance:$('tolerance').value,scope:$('scope').selectedIndex}))
  }catch{ text('hint','Storage unavailable. Results are kept in this tab only.') }
@@ -129,11 +129,12 @@ function setDrawing(flag){
  text('hint',flag?'Click the map to append a waypoint. Drag to pan.':'Gold reference · Aircraft track. Errors use reported positions.')
 }
 function toggleAccuracy(){
+ if(panels.has('accuracy'))return panels.get('accuracy').child.focus()
+ if(panels.has('telemetry'))return panels.get('telemetry').child.focus()
  accuracyOn=!accuracyOn
- $('accuracy').hidden=!accuracyOn;$('telemetry').hidden=accuracyOn
- $('accuracyBtn').classList.toggle('active',accuracyOn)
+ arrangePanels()
  if(!accuracyOn)setDrawing(false)
- $('fields').value=accuracyOn?'Accuracy':'Motion';legend()
+ if(!reviewing&&!analysisOpen){$('fields').value=accuracyOn?'Accuracy':'Motion';legend()}
 }
 $('accuracyBtn').onclick=$('back').onclick=toggleAccuracy
 $('draw').onclick=()=>setDrawing(!drawing)
@@ -156,7 +157,8 @@ $('here').onclick=()=>{
  $('waypoints').value+='\n'+rowText(data)
 }
 $('baseline').onclick=()=>{
- const track=samples.filter((p,i)=>p.lat!=null&&i%4===0)
+ const track=reviewing?points.slice(-300).map(({t})=>({...review.flight.at(t),t})):
+  samples.filter((p,i)=>p.lat!=null&&i%4===0)
  if(track.length<2)return text('routeError','Waiting for track data.')
  if(track.some((p,i)=>i&&p.t-track[i-1].t>2500))return text('routeError','Recent track contains telemetry gaps.')
  $('waypoints').value=track.map(rowText).join('\n')

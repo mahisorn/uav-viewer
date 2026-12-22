@@ -6,6 +6,7 @@
 <title>Vector · UAV Viewer</title>
 <link rel="stylesheet" href="style.css">
 <script defer src="vendor/three.js"></script>
+<script defer src="windows.js"></script>
 <script defer src="scene.js"></script>
 <script defer src="flightpath.js"></script>
 <script defer src="accuracy.js"></script>
@@ -13,6 +14,9 @@
 <script defer src="mission.js"></script>
 <script defer src="mavlink.js"></script>
 <script defer src="fleet.js"></script>
+<script defer src="dataflash.js"></script>
+<script defer src="analysis.js"></script>
+<script defer src="replay.js"></script>
 <script defer src="app.js"></script>
 </head>
 <body>
@@ -20,13 +24,18 @@
 <div class="brand"><svg width="36" height="36" viewBox="0 0 36 36"><path fill="#50ebbe" d="M1 6h8l10 17 10-17h6L19 34z"/><path fill="#50ebbe" d="M13 6h12l-6 10z"/></svg>Vector</div>
 <span class="subtitle">UAV Viewer</span>
 <div class="space"></div>
+<span id="fileName" hidden></span><span id="logInfo" hidden></span>
 <span id="status" class="badge"></span>
 <span class="clock"><i data-i="clock"></i><span id="time"></span> UTC</span>
 <button id="readWP" disabled title="Download the mission from the connected autopilot"><i data-i="map"></i><span id="readLabel">Read waypoints</span></button>
 <button id="accuracyBtn"><i data-i="focus"></i>Accuracy</button>
+<a class="logLink" id="logLink" href="?review" target="_blank" rel="noopener" title="Open post-flight analysis in a separate tab">Flight logs <i data-i="pop"></i></a>
+<input type="file" hidden id="logFile" accept=".bin">
+<button id="loadLog" hidden><i data-i="folder"></i>Open log</button>
 <button id="connect"><i data-i="plug"></i>Connection</button>
 </header>
-<main>
+<div id="windowBar" hidden><span>Open windows</span><span id="windowWarning" role="status"></span></div>
+<main id="dashboard">
 <section id="view">
 <div id="stage"></div><canvas id="map"></canvas><canvas id="routeOverlay"></canvas>
 <div class="views float"><button id="three" class="active"><i data-i="box"></i>3D View</button><button id="two"><i data-i="map"></i>Map</button>
@@ -47,6 +56,7 @@
 <button id="follow" class="float active" title="Follow aircraft"><i data-i="focus"></i></button>
 <button id="clearTrack" class="float" title="Clear flight path"><i data-i="trash"></i></button>
 <button id="displayBtn" class="float" title="Display options" aria-expanded="false"><i data-i="drone"></i></button>
+<button id="popView" class="float pop" title="Open display in a separate window" aria-label="Pop out display"><i data-i="pop"></i></button>
 <button id="full" class="float" title="Toggle full screen"><i data-i="full"></i></button>
 </div>
 <div id="displayOptions" class="float" hidden>
@@ -82,7 +92,7 @@
 <a id="elevation" href="https://github.com/tilezen/joerd/blob/master/docs/attribution.md" target="_blank" rel="noopener noreferrer">Terrain © Mapzen &amp; contributors</a></div>
 </section>
 <section class="panel" id="telemetry">
-<div class="heading"><i data-i="pulse"></i>Flight telemetry<span class="space"></span><span id="armed" class="badge"></span></div>
+<div class="heading"><i data-i="pulse"></i>Flight telemetry<span class="space"></span><span id="armed" class="badge"></span><button id="popTelemetry" class="pop" title="Pop out flight telemetry" aria-label="Pop out flight telemetry"><i data-i="pop"></i></button></div>
 <div class="identity"><i data-i="drone"></i><b id="vehicle"></b><div class="space"></div><span id="mode"></span></div>
 <div class="airtime" title="Time observed in this tab. Estimates include altitude-based detection, partial flights and telemetry gaps.">
 <i data-i="clock"></i>Time in air<span class="space"></span><small id="timeEstimate" hidden>Estimated</small><b id="airTime"></b>
@@ -92,7 +102,7 @@
 <div class="health"><i data-i="sat"></i><span id="gps"></span><div class="space"></div><i data-i="battery"></i><span id="battery"></span></div>
 </section>
 <section class="panel" id="accuracy" hidden>
-<div class="heading"><i data-i="focus"></i>Flight accuracy<div class="space"></div><button id="back" title="Show telemetry">✕</button></div>
+<div class="heading"><i data-i="focus"></i>Flight accuracy<div class="space"></div><button id="popAccuracy" class="pop" title="Pop out flight accuracy" aria-label="Pop out flight accuracy"><i data-i="pop"></i></button><button id="back" title="Show telemetry">✕</button></div>
 <div class="scroll">
 <div id="missionTools" hidden>
 <div id="planStatus" role="status"></div>
@@ -128,17 +138,43 @@
 </div>
 </section>
 <section class="panel" id="plots">
-<div class="heading"><i data-i="plot"></i>Live plots<div class="space"></div>
-<select aria-label="Plot fields" id="fields"><option>Motion</option><option>Attitude</option><option>Power</option><option>Speed</option><option>Accuracy</option></select>
+<div class="heading"><i data-i="plot"></i><span id="plotTitle">Live plots</span><div class="space"></div>
+<button id="analyze" aria-pressed="false" title="Custom fields and interval statistics">Analyze</button>
+<select aria-label="Plot fields" id="fields"><option>Motion</option><option>Attitude</option><option>Power</option><option>Speed</option><option>Accuracy</option><option>Navigation</option><option>Vibration</option><option>Rates</option><option>GPS</option></select>
 <select aria-label="Plot duration" id="range"><option>30 s</option><option selected>60 s</option><option>120 s</option></select>
 <button id="pause" title="Pause plots"><i data-i="pause"></i></button>
+<button id="popPlots" class="pop" title="Pop out plots" aria-label="Pop out plots"><i data-i="pop"></i></button>
+</div>
+<div id="transport" hidden>
+<button id="playLog" title="Play log" aria-label="Play log"><i data-i="play"></i></button>
+<select id="rate" aria-label="Playback speed"><option value=".25">¼×</option><option value="1" selected>1×</option><option value="2">2×</option><option value="5">5×</option><option value="10">10×</option><option value="30">30×</option></select>
+<input id="seek" type="range" min="0" max="1" value="0" step="any" aria-label="Log position">
+<output id="elapsed"></output>
+</div>
+<div id="analysisTools" hidden>
+<input type="search" id="findField" aria-label="Search fields" placeholder="Search fields">
+<select id="addField" aria-label="Add field"></select>
+<button id="resetZoom" title="Show the full time range">Reset zoom</button>
+<button id="saveData" title="Export selected samples as CSV">CSV</button>
 </div>
 <div id="legend"></div>
 <div class="chart"><canvas id="graph"></canvas><div id="tip"></div></div>
+<div id="analysisStats" hidden>
+<table><thead><tr><th>Field ×</th><th id="atTime">Latest</th><th>Min</th><th>Mean</th><th>Max</th><th>RMS</th><th>Samples</th></tr></thead><tbody id="channelRows"></tbody></table>
+<div id="plotHint" role="status"></div>
+</div>
 </section>
-<section class="panel" id="messages"><div class="heading"><i data-i="message"></i>Messages<div class="space"></div><button id="clear" title="Clear messages"><i data-i="trash"></i></button></div>
+<section class="panel" id="messages"><div class="heading"><i data-i="message"></i><span id="messagesTitle">Messages</span><div class="space"></div><button id="params" hidden>Parameters</button><button id="clear" title="Clear messages"><i data-i="trash"></i></button></div>
 <div id="log"></div></section>
 </main>
+<dialog id="logStart">
+<div class="heading"><i data-i="plot"></i>Post-flight analysis</div>
+<div class="body"><p>Drop an ArduPilot DataFlash <b>.BIN</b> file here to replay your flight and inspect recorded fields.</p>
+<p>Your log stays on this device. This tab has no connection to the aircraft.</p>
+<p id="logResult" role="status"></p><div class="choices"><button id="cancelLog" hidden>Cancel</button><button id="browseLog"><i data-i="folder"></i>Choose log</button></div></div>
+</dialog>
+<dialog id="parameters"><div class="heading">Logged parameters<div class="space"></div><button id="closeParams" aria-label="Close parameters">✕</button></div>
+<div class="body"><input id="paramFilter" type="search" aria-label="Search parameters" placeholder="Search parameters"><div id="paramRows"></div></div></dialog>
 <dialog id="settings">
 <div class="heading">Connection<div class="space"></div><button id="close" aria-label="Close">✕</button></div>
 <div class="body"><p id="details"></p><p id="link"></p>
@@ -215,7 +251,7 @@
 <textarea id="waypoints" spellcheck="false" aria-label="Waypoint coordinates" placeholder="-35.363261,149.165230,60"></textarea>
 <div class="tools"><button id="here">Add aircraft position</button><button id="baseline">Use recent track</button><button id="blank">Clear</button></div>
 <p id="routeError"></p>
-<p>Saving replaces the reference and its pass history in this browser. Export any results you want to keep first. Nothing is sent to the aircraft.</p>
+<p id="routeHelp">Saving replaces the reference and its pass history in this browser. Export any results you want to keep first. Nothing is sent to the aircraft.</p>
 <div class="choices"><button id="saveRoute">Save route</button></div>
 </div></dialog>
 </body></html>

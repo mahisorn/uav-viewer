@@ -1,5 +1,5 @@
 // World coordinates are east, relative altitude and south, in metres.
-const T = THREE, $ = id => document.getElementById(id)
+const T = THREE
 const {sin,cos,PI} = Math, rad=PI/180
 const scene=new T.Scene(), camera=new T.PerspectiveCamera(49,1,.2,60000)
 const stage=$('stage'), map=$('map')
@@ -249,7 +249,10 @@ function zoom(k){
 $('plus').onclick=()=>zoom(.75); $('minus').onclick=()=>zoom(1/.75)
 $('north').onclick=()=>{bearing=0;tilt=.39}
 $('follow').onclick=()=>followAircraft(!following)
-$('full').onclick=()=>document.fullscreenElement?document.exitFullscreen():$('view').requestFullscreen()
+$('full').onclick=()=>{
+ const doc=$('view').ownerDocument
+ return doc.fullscreenElement?doc.exitFullscreen():$('view').requestFullscreen()
+}
 for(const el of [map,stage]){
   el.onwheel=e=>{e.preventDefault();zoom(Math.exp(e.deltaY*.001))}
   el.onpointerdown=e=>{drag=[e.clientX,e.clientY];el.setPointerCapture(e.pointerId)}
@@ -305,6 +308,7 @@ function drawMap(d){
   }
   for(const v of fleet.values())drawTrack(v.points,v.color)
   if(fleet.size)return
+  if(reviewing)drawTrack(review.all,'#6484ab')
   drawTrack(path,'#48fadc')
   if(marker&&markerType==='model'){
     c.save();c.translate(X(marker.x),Y(marker.z));c.scale(markerScale,markerScale)

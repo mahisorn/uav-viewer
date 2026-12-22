@@ -26,6 +26,7 @@ jobs:
         with:
           node-version: 22
       - run: node tests/dashboard.js
+      - run: node tests/analysis.js
       - run: node tests/bridge.js
       - run: cp LICENSE static/LICENSE.txt
       - uses: actions/upload-pages-artifact@v5

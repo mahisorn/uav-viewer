@@ -93,7 +93,7 @@ function fitFlight(){
    if(v.position)include(v.position)
   }
  }else{
-  eachTrackPoint(points,include)
+  eachTrackPoint(reviewing?review.all:points,include)
   if(position)include(position)
  }
  const proj=projection()

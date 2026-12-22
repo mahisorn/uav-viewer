@@ -64,3 +64,15 @@ class ReceiverTest(unittest.TestCase):
         e=self.enc
         self.rx.feed(e.heartbeat_encode(2,3,1,3,4).pack(e,force_mavlink1=True),0)
         self.assertEqual(self.rx.system,7)
+
+    def test_analysis_channels(self):
+        e = self.enc
+        self.rx.feed(heartbeat(e), 0)
+        self.rx.feed(e.vibration_encode(0, 1, 2, 3, 4, 5, 6).pack(e), 0)
+        self.rx.feed(e.nav_controller_output_encode(1, 2, 3, 4, 5, 6, 7, 8).pack(e), 0)
+        self.rx.feed(e.attitude_encode(0, 0, 0, 0, math.pi, 0, 0).pack(e), 0)
+        self.rx.feed(e.gps_raw_int_encode(0, 3, 0, 0, 0, 125, 0, 0, 0, 15).pack(e), 0)
+        d = self.rx.snapshot(1)['data']
+        self.assertEqual([d[k] for k in ('vibeX', 'vibeY', 'vibeZ', 'clip2', 'navRoll',
+                                         'navPitch', 'navXte', 'hdop')], [1, 2, 3, 6, 1, 2, 8, 1.25])
+        self.assertAlmostEqual(d['rollRate'], 180, places=4)

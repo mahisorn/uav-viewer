@@ -35,7 +35,7 @@ $('displayBtn').onclick=()=>{
 function drawSymbol(){
  const [c,w,h]=canvasContext($('symbol'))
  if(!fleet.size){
-  if(marker&&markerType!=='model')drawMarker(c,w,h,marker,data,'#32ffd3',true)
+  if(marker&&(markerType!=='model'||reviewing&&!topView&&!aircraft.visible))drawMarker(c,w,h,marker,data,'#32ffd3',true)
   return
  }
  for(const v of fleet.values()){

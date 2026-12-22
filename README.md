@@ -2,7 +2,31 @@
 
 [Open the viewer](https://mahisorn.github.io/uav-viewer/) · [MIT license](LICENSE)
 
-A MAVLink monitor for ArduPilot with on-demand mission downloads. The 3D track, time plots and status messages take inspiration from [UAV Log Viewer](https://ardupilot.org/copter/docs/common-uavlogviewer.html). The browser can show several aircraft on one map. Each local Python server monitors one aircraft and supports mission downloads. Optional online maps request tiles directly from the browser. Listening is passive until you click **Read waypoints**. The viewer never uploads a mission, arms, or changes modes.
+A MAVLink monitor and onboard log viewer for ArduPilot with on-demand mission downloads. The 3D track, time plots and status messages take inspiration from [UAV Log Viewer](https://ardupilot.org/copter/docs/common-uavlogviewer.html). The browser can show several aircraft on one map. Each local Python server monitors one aircraft and supports mission downloads. Optional online maps request tiles directly from the browser. Listening is passive until you click **Read waypoints**. The viewer never uploads a mission, arms, or changes modes.
+
+## In-flight analysis
+
+Select the aircraft, then choose **Live plots → Analyze**. Try **Navigation** to compare reported roll and pitch with the controller targets. **Rates**, **Vibration** and **GPS** provide other starting points. Search for a field and choose it under **Add field**. Select a colored field name in the table to remove it. Up to four fields share one vertical axis. Compare similar units and magnitudes for the clearest results.
+
+- Choose a 30, 60 or 120 second window. The dashboard samples the latest telemetry about ten times per second. Slow messages may repeat and faster changes can be missed. A missing field means the source has no fresh value. The viewer never requests higher stream rates.
+- Hover to inspect values. Drag across a time interval to hold and zoom the plot. **Reset zoom** returns to the full held interval. Press play to return to live updates. Navigation, flight timers and telemetry collection continue while the chart is held.
+- The table reports minimum, arithmetic mean, maximum, root mean square and sample count for each visible interval. **CSV** exports the finite samples grouped by field. Live times are Unix seconds in UTC. Power is the product of reported voltage and current. Navigation errors and desired attitude come from MAVLink NAV_CONTROLLER_OUTPUT. Accuracy errors compare positions with your selected reference route.
+
+## Post-flight analysis
+
+Select **Flight logs** to open a separate replay tab. Choose or drop an ArduPilot DataFlash `.BIN` file (up to 512 MiB, subject to browser memory). This works on the static site, from `static/index.html` and on the Python dashboard. The replay tab opens no telemetry connection and starts on the offline grid. Files stay local. Online map layers, if enabled, request tiles for the displayed area.
+
+1. Use **Overview** for the recorded track in blue and the recent track in mint. Choose **3D View** to follow the aircraft. Play at ¼× to 30×, scrub the slider, click the plot or select a flight event to seek. Missing positions leave gaps. Replay uses POS, falling back to GPS if POS is absent. Missing relative altitude appears as a dash and the track is drawn at zero when unavailable.
+2. Compare `ATT.Roll` with `ATT.DesRoll`, or search for any available timestamped numeric field. Sensor indices distinguish channels such as `IMU[0].GyrX` and `IMU[1].GyrX`. Drag to zoom and inspect brief peaks. The graph reduces dense traces for display while retaining extrema. Statistics and CSV use all finite samples in the interval at the recorded timestamps. Log time is in seconds from the earliest indexed message.
+3. **Parameters** searches the last logged value for each parameter. **Accuracy → Edit route** lets you import a temporary CSV or WPL reference and inspect errors at the playback cursor. Loading another log clears the replay reference. Your live routes and pass history are separate.
+
+This implementation takes inspiration from [ArduPilot UAV Log Viewer](https://github.com/ArduPilot/UAVLogViewer). It reads scalar fields from the log's format definitions, with units and multipliers when recorded. Packed array data such as batch IMU samples, text logs and ground-station `.tlog` files are outside this importer. A skipped-byte count can indicate padding, incomplete packets or unsupported records. The event list is limited to 20,000 entries.
+
+## Multiple monitors
+
+Use the diagonal arrow on **Display**, **Flight telemetry**, **Flight accuracy** or **Live plots** to move that panel into a separate browser window. Open **Accuracy** in the header to find its panel. Detaching either side panel makes the other available at the same time. Move and resize the windows on your monitors. All panels follow the dashboard's selected aircraft or replay cursor and share one session.
+
+Allow pop-ups if prompted. **Dock** in a window, its matching dashboard button, or closing the window returns the panel. Keep the dashboard open. Reloading it ends the session. Browser background throttling can reduce update rates.
 
 ## GitHub Pages without Python
 
@@ -189,13 +213,16 @@ Drag to orbit, Shift-drag to pan, scroll to zoom and use the crosshair to toggle
 ```sh
 python3 -m unittest discover -s tests
 node tests/dashboard.js
+node tests/analysis.js
 node tests/bridge.js
 python3 tests/replay_serial.py /path/to/sitl/mav.tlog
 python3 tests/sitl.py ../ardupilot-4.4.4
 ```
 
-The dashboard test uses a mock browser and renderer. The bridge test runs two bridges concurrently on temporary loopback ports. The serial replay test needs a POSIX pseudo-terminal and a SITL log containing SIMSTATE. The live smoke test requires local sockets and a built ArduCopter binary. It starts a disarmed quad in a temporary directory on instance 78 with simulator file logging disabled, checks position and attitude through UDP and the HTTP event stream, then stops both processes.
+The dashboard test uses a mock browser and renderer. The analysis test generates binary fixtures to check decoding, statistics and seeking. The bridge test runs two bridges concurrently on temporary loopback ports. The serial replay test needs a POSIX pseudo-terminal and a SITL log containing SIMSTATE. The live smoke test requires local sockets and a built ArduCopter binary. It starts a disarmed quad in a temporary directory on instance 78 with simulator file logging disabled, checks position and attitude through UDP and the HTTP event stream, then stops both processes.
 
+
+For an optional offline Chrome test, install Playwright Core with `npm install --prefix .test-sitl/ui playwright-core` and run `node tests/monitor.js`. It uses simulated telemetry and an in-memory log to exercise pop-outs, docking, replay isolation, zoom and export.
 
 For an optional online browser test, run the viewer against the default Canberra SITL with a valid fix, install Playwright Core with `npm install --prefix .test-sitl/ui playwright-core` and run `node tests/maps.js` with Google Chrome installed. The test uses a fresh browser profile, downloads tiles for the test location and writes screenshots under `.test-sitl/ui`.
 
